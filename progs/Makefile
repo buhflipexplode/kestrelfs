@@ -26,11 +26,26 @@ all: $(ALL_PROGS)
 $(LIBKESTREL_A): $(LIBKESTREL_DIR)/csum.c $(LIBKESTREL_DIR)/io.c $(LIBKESTREL_DIR)/reader.c $(HDRS)
 	$(MAKE) -C $(LIBKESTREL_DIR) CC="$(CC)" AR="$(AR)" CFLAGS="$(CFLAGS)"
 
-$(LIB_PROGS): %.kestrel: %.kestrel.c $(LIBKESTREL_A) $(HDRS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LIBKESTREL_A)
+mkfs.kestrel: mkfs.kestrel.c $(LIBKESTREL_A) $(HDRS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ mkfs.kestrel.c $(LIBKESTREL_A)
 
-$(IOCTL_PROGS): %.kestrel: %.kestrel.c $(HDRS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $<
+fsck.kestrel: fsck.kestrel.c $(LIBKESTREL_A) $(HDRS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ fsck.kestrel.c $(LIBKESTREL_A)
+
+dump.kestrel: dump.kestrel.c $(LIBKESTREL_A) $(HDRS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ dump.kestrel.c $(LIBKESTREL_A)
+
+tune.kestrel: tune.kestrel.c $(LIBKESTREL_A) $(HDRS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tune.kestrel.c $(LIBKESTREL_A)
+
+resize.kestrel: resize.kestrel.c $(LIBKESTREL_A) $(HDRS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ resize.kestrel.c $(LIBKESTREL_A)
+
+scrub.kestrel: scrub.kestrel.c $(HDRS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ scrub.kestrel.c
+
+defrag.kestrel: defrag.kestrel.c $(HDRS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ defrag.kestrel.c
 
 install: all
 	$(INSTALL) -d -m 0755 $(DESTDIR)$(SBINDIR)

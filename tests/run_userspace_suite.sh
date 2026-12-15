@@ -1,10 +1,10 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: 0BSD
 # Non-root automated userspace verification suite for KestrelFS.
 # Exercises ABI layout, crash-protocol model checking, mkfs/dump/fsck/tune/resize
 # cross-tool parity, 1-bit data CRC32C bitrot detection, and the 133-image
 # adversarial corrupt-image fuzzer using only relative paths and TMPDIR.
-set -euo pipefail
+set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -21,10 +21,10 @@ MODEL_CHK="$SCRIPT_DIR/protocol_model_check"
 FUZZER="$SCRIPT_DIR/corrupt_fuzzer"
 
 # Build missing userspace tools or test binaries if needed.
-if [[ ! -x "$MKFS" || ! -x "$DUMP" || ! -x "$FSCK" || ! -x "$TUNE" || ! -x "$RESIZE" ]]; then
+if [ ! -x "$MKFS" ] || [ ! -x "$DUMP" ] || [ ! -x "$FSCK" ] || [ ! -x "$TUNE" ] || [ ! -x "$RESIZE" ]; then
     make -C "$REPO_ROOT" CC="${CC:-cc}" lib progs
 fi
-if [[ ! -x "$ABI_AUDIT" || ! -x "$MODEL_CHK" || ! -x "$FUZZER" ]]; then
+if [ ! -x "$ABI_AUDIT" ] || [ ! -x "$MODEL_CHK" ] || [ ! -x "$FUZZER" ]; then
     make -C "$SCRIPT_DIR" CC="${CC:-cc}" all
 fi
 
@@ -80,7 +80,7 @@ set +e
 "$FSCK" -y -f --verify-data "$IMG" >/dev/null 2>&1
 RC=$?
 set -e
-if [[ "$RC" -ne 1 ]]; then
+if [ "$RC" -ne 1 ]; then
     echo "FAIL: expected fsck -y rc=1 on SB0 heal, got $RC" >&2
     exit 1
 fi
@@ -114,12 +114,21 @@ truncate -s 32M "$BIMG"
 "$FSCK" -n -f --verify-data "$BIMG" >/dev/null
 
 # Locate canary byte offset in the raw image and flip 1 bit in place.
-OFF="$(grep -abo "$CANARY" "$BIMG" | head -n1 | cut -d: -f1)"
-if [[ -z "$OFF" ]]; then
+OFF="$(grep -abo "$CANARY" "$BIMG" 2>/dev/null | head -n1 | cut -d: -f1 || true)"
+if [ -z "$OFF" ] && command -v strings >/dev/null 2>&1; then
+    OFF="$(strings -t d "$BIMG" | grep -F "$CANARY" | head -n1 | awk '{print $1}' || true)"
+fi
+if [ -z "$OFF" ] && command -v llvm-strings >/dev/null 2>&1; then
+    OFF="$(llvm-strings -t d "$BIMG" | grep -F "$CANARY" | head -n1 | awk '{print $1}' || true)"
+fi
+if [ -z "$OFF" ] && command -v python3 >/dev/null 2>&1; then
+    OFF="$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); i=d.find(sys.argv[2].encode()); print("" if i<0 else i)' "$BIMG" "$CANARY")"
+fi
+if [ -z "$OFF" ]; then
     echo "FAIL: could not locate canary in bitrot image" >&2
     exit 1
 fi
-ORIG_OCT="$(od -An -tu1 -N1 -j "$OFF" "$BIMG" | tr -d ' ')"
+ORIG_OCT="$(od -An -tu1 -N1 -j "$OFF" "$BIMG" | tr -d ' \t\n')"
 FLIP_DEC=$(( ORIG_OCT ^ 1 ))
 printf "\\$(printf '%03o' "$FLIP_DEC")" | dd of="$BIMG" bs=1 count=1 seek="$OFF" conv=notrunc status=none
 
@@ -127,7 +136,7 @@ set +e
 "$FSCK" -n -f --verify-data "$BIMG" >/dev/null 2>&1
 RC=$?
 set -e
-if [[ $(( RC & 4 )) -eq 0 ]]; then
+if [ $(( RC & 4 )) -eq 0 ]; then
     echo "FAIL: fsck --verify-data missed 1-bit data corruption (rc=$RC)" >&2
     exit 1
 fi
@@ -148,7 +157,7 @@ for fimg in "$FUZZ_OUT"/*.img; do
     timeout 15s "$FSCK" -n -f --verify-data "$fimg" >/dev/null 2>&1
     RC_N=$?
     set -e
-    if [[ "$RC_N" -ge 124 ]]; then
+    if [ "$RC_N" -ge 124 ]; then
         echo "FAIL: fsck -n crashed or hung on $(basename "$fimg") (rc=$RC_N)" >&2
         exit 1
     fi
@@ -157,14 +166,14 @@ for fimg in "$FUZZ_OUT"/*.img; do
     timeout 15s "$FSCK" -y -f "$WORK_DIR/repair_copy.img" >/dev/null 2>&1
     RC_Y=$?
     set -e
-    if [[ "$RC_Y" -ge 124 ]]; then
+    if [ "$RC_Y" -ge 124 ]; then
         echo "FAIL: fsck -y crashed or hung on $(basename "$fimg") (rc=$RC_Y)" >&2
         exit 1
     fi
     rm -f "$WORK_DIR/repair_copy.img"
 done
 
-if [[ "$TOTAL" -lt 100 ]]; then
+if [ "$TOTAL" -lt 100 ]; then
     echo "FAIL: expected >=100 fuzz images, got $TOTAL" >&2
     exit 1
 fi

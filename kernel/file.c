@@ -1036,6 +1036,19 @@ const struct iomap_writeback_ops kfs_writeback_ops = {
 	.writeback_range	= kfs_writeback_range,
 	.writeback_submit	= kfs_writeback_submit,
 };
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+static int kfs_submit_ioend(struct iomap_writepage_ctx *wpc, int status)
+{
+	status = kfs_prepare_ioend(wpc->ioend, status);
+	if (!status)
+		submit_bio(&wpc->ioend->io_bio);
+	return status;
+}
+
+const struct iomap_writeback_ops kfs_writeback_ops = {
+	.map_blocks	= kfs_writeback_map_blocks,
+	.submit_ioend	= kfs_submit_ioend,
+};
 #else
 const struct iomap_writeback_ops kfs_writeback_ops = {
 	.map_blocks	= kfs_writeback_map_blocks,

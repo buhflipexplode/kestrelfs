@@ -2,9 +2,10 @@
 # KestrelFS self-contained test suite Makefile
 
 CC       ?= gcc
+AR       ?= ar
 CFLAGS   ?= -O2 -Wall -Wextra -Werror
-C11FLAGS := -std=c11 $(CFLAGS)
-GNUFLAGS := -std=gnu11 $(CFLAGS)
+C11FLAGS := $(CFLAGS) -std=c11
+GNUFLAGS := $(CFLAGS) -std=gnu11
 CPPFLAGS += -I../include -D_FILE_OFFSET_BITS=64
 LDFLAGS  ?=
 
@@ -19,34 +20,34 @@ BINS := abi_audit corrupt_fuzzer posix_torture fsx_kestrel \
 all: $(BINS)
 
 $(LIBKESTREL_A):
-	$(MAKE) -C $(LIBKESTREL_DIR) CC="$(CC)"
+	$(MAKE) -C $(LIBKESTREL_DIR) CC="$(CC)" AR="$(AR)" CFLAGS="$(C11FLAGS)"
 
 abi_audit: abi_audit.c ../include/kfs_format.h
-	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ $<
+	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ abi_audit.c
 
 corrupt_fuzzer: corrupt_fuzzer.c $(LIBKESTREL_A) ../include/kfs_format.h
-	$(CC) $(CPPFLAGS) -I$(LIBKESTREL_DIR) $(C11FLAGS) $(LDFLAGS) -o $@ $< $(LIBKESTREL_A)
+	$(CC) $(CPPFLAGS) -I$(LIBKESTREL_DIR) $(C11FLAGS) $(LDFLAGS) -o $@ corrupt_fuzzer.c $(LIBKESTREL_A)
 
 posix_torture: posix_torture.c ../include/kfs_format.h
-	$(CC) $(CPPFLAGS) $(GNUFLAGS) $(LDFLAGS) -o $@ $<
+	$(CC) $(CPPFLAGS) $(GNUFLAGS) $(LDFLAGS) -o $@ posix_torture.c
 
 fsx_kestrel: fsx_kestrel.c
-	$(CC) $(CPPFLAGS) $(GNUFLAGS) $(LDFLAGS) -o $@ $<
+	$(CC) $(CPPFLAGS) $(GNUFLAGS) $(LDFLAGS) -o $@ fsx_kestrel.c
 
 fsstress_kestrel: fsstress_kestrel.c
-	$(CC) $(CPPFLAGS) $(GNUFLAGS) $(LDFLAGS) -o $@ $<
+	$(CC) $(CPPFLAGS) $(GNUFLAGS) $(LDFLAGS) -o $@ fsstress_kestrel.c
 
 crash_workload: crash_workload.c ../include/kfs_format.h
-	$(CC) $(CPPFLAGS) $(GNUFLAGS) $(LDFLAGS) -o $@ $<
+	$(CC) $(CPPFLAGS) $(GNUFLAGS) $(LDFLAGS) -o $@ crash_workload.c
 
 powerfail_sim: powerfail_sim.c
-	$(CC) $(CPPFLAGS) $(C11FLAGS) $(LDFLAGS) -o $@ $<
+	$(CC) $(CPPFLAGS) $(C11FLAGS) $(LDFLAGS) -o $@ powerfail_sim.c
 
 protocol_model_check: model/protocol_model_check.c ../include/kfs_format.h
-	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ $<
+	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ model/protocol_model_check.c
 
 check: all
-	./run_userspace_suite.sh
+	sh ./run_userspace_suite.sh
 
 clean:
 	rm -f $(BINS)

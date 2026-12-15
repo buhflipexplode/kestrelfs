@@ -14,12 +14,16 @@ LIB  = libkestrel.a
 
 .PHONY: all install uninstall clean
 
+.SUFFIXES: .c .o
+
 all: $(LIB)
 
 $(LIB): $(OBJS)
 	$(AR) rcs $@ $(OBJS)
 
-%.o: %.c kestrel.h ../include/kfs_format.h
+$(OBJS): kestrel.h ../include/kfs_format.h
+
+.c.o:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 install: all

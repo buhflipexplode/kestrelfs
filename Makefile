@@ -3,8 +3,10 @@
 
 KDIR       ?= /lib/modules/$(shell uname -r)/build
 CC         ?= gcc
+AR         ?= ar
 INSTALL    ?= install
 CFLAGS     ?= -std=c11 -O2 -Wall -Wextra -Werror
+LDFLAGS    ?=
 
 PREFIX     ?= /usr/local
 SBINDIR    ?= $(PREFIX)/sbin
@@ -26,19 +28,17 @@ MAN8_PAGES := man/mkfs.kestrel.8 man/fsck.kestrel.8 man/dump.kestrel.8 \
 all: lib progs kernel model
 
 lib:
-	$(MAKE) -C libkestrel CC="$(CC)"
+	$(MAKE) -C libkestrel CC="$(CC)" AR="$(AR)" CFLAGS="$(CFLAGS)"
 
 progs: lib
-	$(MAKE) -C progs CC="$(CC)"
+	$(MAKE) -C progs CC="$(CC)" AR="$(AR)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)"
 
 kernel:
 	$(MAKE) -C kernel KDIR="$(KDIR)" modules
 
-$(MODEL_BIN): $(MODEL_SRC) include/kfs_format.h | $(BUILD_DIR)
+$(MODEL_BIN): $(MODEL_SRC) include/kfs_format.h
+	mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -pedantic -Iinclude $(MODEL_SRC) -o $@
-
-$(BUILD_DIR):
-	mkdir -p $@
 
 model: $(MODEL_BIN)
 
@@ -46,10 +46,10 @@ check-model: model
 	./$(MODEL_BIN)
 
 tests: lib progs
-	$(MAKE) -C tests CC="$(CC)"
+	$(MAKE) -C tests CC="$(CC)" AR="$(AR)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)"
 
 check: progs
-	$(MAKE) -C tests CC="$(CC)" check
+	$(MAKE) -C tests CC="$(CC)" AR="$(AR)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" check
 
 install-man:
 	$(INSTALL) -d -m 0755 $(DESTDIR)$(MANDIR)/man5 $(DESTDIR)$(MANDIR)/man8
@@ -69,10 +69,10 @@ uninstall-man:
 	done
 
 install: lib progs install-man
-	$(MAKE) -C libkestrel CC="$(CC)" INSTALL="$(INSTALL)" \
+	$(MAKE) -C libkestrel CC="$(CC)" AR="$(AR)" CFLAGS="$(CFLAGS)" INSTALL="$(INSTALL)" \
 		DESTDIR="$(DESTDIR)" PREFIX="$(PREFIX)" \
 		LIBDIR="$(LIBDIR)" INCLUDEDIR="$(INCLUDEDIR)" install
-	$(MAKE) -C progs CC="$(CC)" INSTALL="$(INSTALL)" \
+	$(MAKE) -C progs CC="$(CC)" AR="$(AR)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" INSTALL="$(INSTALL)" \
 		DESTDIR="$(DESTDIR)" PREFIX="$(PREFIX)" \
 		SBINDIR="$(SBINDIR)" install
 
