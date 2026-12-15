@@ -1,0 +1,44 @@
+KestrelFS Security Policy
+=========================
+
+Supported Versions
+------------------
+
+Security and crash-safety fixes are maintained on the current release branch:
+
+  Version   Status
+  -------   ---------
+  1.0.x     Supported
+
+
+Threat Model & Integrity Scope
+------------------------------
+
+- Checksums (seeded XXH64 for metadata blocks and optional per-4 KiB seeded
+  CRC32C for file data) detect accidental media corruption, torn writes, and
+  misdirected reads/writes. They are integrity checks rather than cryptographic
+  authentication against an attacker with raw block-device write access.
+- Mounting untrusted or adversarially crafted filesystem images is treated as
+  a security boundary: malformed superblocks, checkpoint packs, SIT/NIT/SSA
+  tables, extent B+trees, directory blocks, and xattr blocks must fail cleanly
+  with -EUCLEAN or -EIO without triggering kernel panics, slab out-of-bounds
+  accesses, or infinite loops.
+- Offline utilities (fsck.kestrel, dump.kestrel, tune.kestrel, resize.kestrel)
+  validate header bounds, extent lengths, and directory structure against
+  corrupt images.
+
+
+Reporting a Vulnerability
+-------------------------
+
+Please report suspected kernel memory-safety bugs, corrupt-image crashes, or
+privilege-escalation issues privately before public disclosure via GitHub
+private vulnerability reporting on the repository or by email to
+buhflipexplode@proton.me.
+
+Include where possible:
+
+- Kernel version and architecture
+- Minimal reproduction steps or compressed corrupt image triggering the fault
+- Full kernel dmesg trace (Lockdep, KASAN, UBSAN, or oops output)
+- Affected KestrelFS version or commit hash

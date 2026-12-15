@@ -1,0 +1,42 @@
+KestrelFS Changelog
+===================
+
+1.0.0 (2026)
+------------
+
+Initial production release of KestrelFS (on-disk ABI v1.1).
+
+On-Disk ABI & Portable Library:
+- Byte-exact packed on-disk ABI (include/kfs_format.h, 0BSD) shared verbatim
+  between Linux kernel and C11 userspace with compile-time size assertions.
+- Portable 0BSD libkestrel library implementing XXH64, raw Castagnoli CRC32C,
+  SipHash-2-4, conventional and companion-device block I/O, and a read-only
+  volume reader.
+
+Linux Kernel Module (kestrel.ko, Linux 6.12 LTS through 7.3+):
+- Modern VFS integration using fs_context, folios, and iomap with iomap_valid
+  revalidation cookies (atomic64_t ext_seq) and kernel/kfs_compat.h wrappers.
+- Shadow-paged dual-slot SIT and NIT tables, headerless 2-block-per-segment
+  SSA (active in CP pack, immutable in Region 4 when sealed), and strict
+  PREFREE Checkpoint N+1 barriers for segments and NIDs.
+- Two-phase lock-inversion-free Checkpoint protocol and transaction-ID (tx_id)
+  isolated Roll-Forward Recovery (RFR) for fsync(), fdatasync(), and atomic
+  rename() / RENAME_EXCHANGE.
+- Multi-head (2, 4, or 6) temperature-separated allocation, greedy foreground
+  and cost-benefit background garbage collection, adaptive IPU on unchecksummed
+  conventional files, over-provisioning ENOSPC reserves, Hybrid Zoned profiles
+  (Topology A conventional+SWR zones and Topology B companion metadata device),
+  online scrub, and /sys/fs/kestrel/ FS-WAF telemetry.
+- In-tree kernel/Kconfig support, DKMS packaging (dkms.conf), and
+  MODULE_VERSION("1.0.0").
+
+Userspace Suite & Verification:
+- Full operational CLI toolset: mkfs.kestrel (with offline -d population and
+  reproducible SOURCE_DATE_EPOCH images), 5-pass fsck.kestrel, dump.kestrel,
+  tune.kestrel (with --rekey), resize.kestrel, scrub.kestrel, and
+  defrag.kestrel, all with --version and UNIX man pages (man/kestrel.5 and
+  man/*.kestrel.8).
+- Self-contained test suite (tests/) including ABI offset/endian audit,
+  exhaustive bounded crash-protocol model checker, 133-image corrupt-image
+  fuzzer, POSIX torture, fsx, fsstress, crash workload, and power-fail replay
+  simulator, verified across Linux 6.12.121, 6.18.68, 7.3.8, and 7.3.9.

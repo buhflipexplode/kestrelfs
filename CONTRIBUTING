@@ -1,0 +1,67 @@
+Contributing to KestrelFS
+=========================
+
+Thank you for your interest in contributing to KestrelFS. This file outlines
+coding standards, build verification requirements, and submission hygiene for
+the kernel module, userspace suite, and documentation.
+
+
+Coding Style
+------------
+
+- Kernel sources (kernel/*.c, kernel/*.h) follow standard Linux kernel C style:
+  8-character tab indentation, K&R braces, concise variable names (sbi, ki,
+  segno, nid), explicit error-unwind labels, and zero warnings at W=1.
+- Shared ABI (include/kfs_format.h), libkestrel, progs, and tests are strict
+  C11 compiling cleanly with -Wall -Wextra -Werror under both GCC and Clang.
+- Every on-disk structure in include/kfs_format.h must be packed, use explicit
+  little-endian types (__le16, __le32, __le64), and carry a compile-time
+  KFS_STATIC_ASSERT size check.
+- Comments should explain invariants, lock ordering, barrier semantics, or
+  endian details rather than restating obvious C syntax.
+- Documentation uses plain text (README, LICENSE, CONTRIBUTING, SECURITY,
+  CHANGELOG), UNIX man(7) troff (man/), or Linux-style reStructuredText
+  (docs/*.rst).
+
+
+Licensing & SPDX Headers
+------------------------
+
+Every source file must include an SPDX-License-Identifier header:
+
+- Shared ABI, libkestrel, progs, tests, man pages, and docs: 0BSD
+- Linux kernel module (kernel/*, dkms.conf): GPL-2.0 OR 0BSD
+
+
+Lock Ordering & Crash Invariants
+--------------------------------
+
+All kernel changes must preserve the 11-level Lockdep hierarchy documented in
+kernel/kfs.h and docs/design-notes.rst, notably:
+
+- Never acquire data folio locks (Rank 5) while holding sbi->cp_rwsem (Rank 6).
+- Never invoke foreground GC (Rank 3 sbi->gc_mutex) while holding Rank >= 4
+  locks (inode_lock, folio_lock, or cp_rwsem).
+- Preserve the PREFREE Checkpoint N+1 barrier: freed segments and freed NIDs
+  must never be discarded, zone-reset, or reallocated before Checkpoint N+1
+  commits durably on media.
+
+
+Verification Before Submitting
+------------------------------
+
+Run the following checks before opening a pull request or sending patches:
+
+1. Strict GCC and Clang userspace builds plus the automated test suite:
+
+     make clean && make CC=gcc lib progs tests check
+     make clean && make CC=clang lib progs tests check
+
+2. Out-of-tree kernel build at W=1 against supported kernel trees (6.12 LTS
+   through 7.3+):
+
+     make -C kernel KDIR=/path/to/linux-build W=1 modules
+
+3. For kernel changes affecting allocation, writeback, recovery, or locking,
+   verify inside a KVM guest with CONFIG_PROVE_LOCKING (Lockdep),
+   CONFIG_DEBUG_ATOMIC_SLEEP, and CONFIG_UBSAN enabled.

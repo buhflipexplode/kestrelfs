@@ -1,0 +1,44 @@
+# Kernel build artifacts
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+.*.cmd
+*.order
+*.symvers
+*.a
+*.d
+*.dwo
+*.su
+*.us
+.tmp_versions/
+.cache.mk
+
+# Userspace binaries & libraries
+build/
+*.so
+*.so.*
+mkfs.kestrel
+fsck.kestrel
+dump.kestrel
+tune.kestrel
+resize.kestrel
+scrub.kestrel
+defrag.kestrel
+tests/abi_audit
+tests/corrupt_fuzzer
+tests/posix_torture
+tests/fsx_kestrel
+tests/fsstress_kestrel
+tests/crash_workload
+tests/powerfail_sim
+tests/protocol_model_check
+
+# Test images & editor backups
+*.img
+*.raw
+*~
+*.swp
+.DS_Store

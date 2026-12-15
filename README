@@ -1,0 +1,138 @@
+KestrelFS (kestrel)
+===================
+
+KestrelFS is a 64-bit, hybrid log-structured Linux filesystem engineered for
+flash media, deterministic crash recovery, and end-to-end metadata and optional
+data integrity. It supports Linux 6.12 LTS through Linux 7.3+ using modern VFS
+interfaces (fs_context, folio, and iomap with iomap_valid).
+
+
+Design Overview
+---------------
+
+- Zero wandering-tree cascades: metadata nodes (inodes, extent B+tree nodes,
+  checksum nodes, and external xattr blocks) are addressed by 48-bit logical
+  Node IDs paired with 16-bit reuse generations through a dual-slot
+  shadow-paged Node Indirection Table (NIT).
+- Multi-head flash logging: up to six temperature-separated open log heads
+  (HOT, WARM, and COLD for DATA and NODE streams) aligned to 2 MiB segments
+  (512 x 4 KiB blocks).
+- Atomic dual checkpoints and tx_id RFR: alternating CP0/CP1 packs provide
+  atomic snapshots without double-write data journaling; fsync() and atomic
+  rename() commit through transaction-ID isolated Roll-Forward Recovery (RFR)
+  chains in the append-only node log.
+- Seeded integrity: every metadata block begins with a 64-byte UUID-seeded
+  XXH64 self-describing header (struct kfs_meta_hdr). Optional per-4 KiB data
+  integrity stores seeded CRC32C arrays in KFS_BLK_CSUM nodes for O(1) random
+  read verification.
+- Permissive 0BSD core: the shared on-disk ABI (include/kfs_format.h), portable
+  library (libkestrel), userspace utilities, and documentation are licensed
+  under 0BSD. Linux kernel VFS glue (kernel/) is dual-licensed GPL-2.0 OR 0BSD
+  and declares MODULE_LICENSE("Dual BSD/GPL").
+
+
+Repository Layout
+-----------------
+
+  include/kfs_format.h   Byte-exact on-disk ABI shared by kernel and userspace
+  kernel/                Linux 6.12-7.3+ kernel module (kestrel.ko), kfs_compat.h, Kconfig, Kbuild
+  libkestrel/            Portable 0BSD checksum, I/O, and read-only reader library
+  progs/                 Userspace tools: mkfs, fsck, dump, tune, resize, scrub, defrag
+  man/                   UNIX manual pages (kestrel.5 and *.kestrel.8)
+  tests/                 ABI audit, crash model checker, fuzzer, and POSIX/crash test suite
+  docs/                  Kernel-style reStructuredText documentation
+  dkms.conf              DKMS packaging descriptor for automated module rebuilds
+
+
+Building
+--------
+
+Build everything against the running kernel headers (or override KDIR for a
+specific 6.12, 6.18, or 7.3 kernel build tree):
+
+  make
+  make KDIR=/path/to/linux-build
+
+Build individual components:
+
+  make lib
+  make progs
+  make kernel KDIR=/path/to/linux-build
+  make tests
+  make check
+  make check-model
+  make clean
+
+Install userspace tools, headers, library, and man pages (honors DESTDIR,
+PREFIX, SBINDIR, LIBDIR, INCLUDEDIR, MANDIR):
+
+  make install PREFIX=/usr/local
+  make DESTDIR=/path/to/stage install
+  make install-kernel KDIR=/path/to/linux-build
+  make uninstall PREFIX=/usr/local
+
+Install via DKMS for automatic kernel-upgrade rebuilds:
+
+  sudo cp -a . /usr/src/kestrel-1.0.0
+  sudo dkms add -m kestrel -v 1.0.0
+  sudo dkms build -m kestrel -v 1.0.0
+  sudo dkms install -m kestrel -v 1.0.0
+
+
+Mount Options
+-------------
+
+  errors=remount-ro|continue|panic
+      Action on metadata or data checksum corruption (overrides superblock).
+  data_csum / nodata_csum
+      Enable or disable per-4 KiB data CRC32C verification on new files.
+  discard / nodiscard
+      Enable or disable asynchronous discard of promoted FREE segments.
+  bg_gc / nobg_gc
+      Enable or disable background cost-benefit garbage collection.
+  active_heads=2|4|6
+      Override active open log head count (clamped by zoned device limits).
+  meta_dev=<path>
+      Companion conventional block device for Regions 0-4 in Hybrid Zoned
+      Topology B (KFS_FEAT_INCOMPAT_COMPDEV).
+
+
+Userspace Utilities
+-------------------
+
+  mkfs.kestrel     Format conventional or Hybrid ZNS volumes (-d offline tree)
+  fsck.kestrel     Deterministic 5-pass offline checker and repairer
+  dump.kestrel     Forensic inspector for SB, CP, SIT, NIT, SSA, inodes, RFR
+  tune.kestrel     View or adjust volume label, UUID/seed, features, error mode
+  resize.kestrel   Offline volume expansion within SIT slack
+  scrub.kestrel    Online integrity scrubber and FS-WAF telemetry inspector
+  defrag.kestrel   Online FIEMAP-guided CoW extent defragmenter and GC trigger
+
+
+Verification
+------------
+
+Run the full non-root userspace verification suite (ABI offset/endian audit,
+bounded crash-protocol model checker, multi-profile mkfs/dump/fsck golden
+parity, SB mirror healing, tune --rekey, offline resize, bitrot detection,
+and 133-image corrupt-image fuzzing):
+
+  make check
+
+Run only the bounded state-space crash-protocol model checker:
+
+  make check-model
+
+Kernel-level verification runs kestrel.ko inside Linux 6.12, 6.18, and 7.3
+KVM guests with CONFIG_PROVE_LOCKING (Lockdep), CONFIG_DEBUG_ATOMIC_SLEEP,
+CONFIG_UBSAN, dm-log-writes crash replay, dm-flakey EIO fault injection,
+zoned null_blk topologies, and randomized fsx/fsstress suites.
+
+
+Documentation & License
+-----------------------
+
+See docs/admin-guide.rst, docs/design-notes.rst, docs/recovery-protocol.rst,
+and man/kestrel.5 for administration, ABI, locking, and crash-recovery
+references. See CONTRIBUTING, SECURITY, CHANGELOG, and LICENSE for project
+governance, security reporting, release history, and licensing terms.
