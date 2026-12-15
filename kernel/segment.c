@@ -460,12 +460,14 @@ static void kfs_issue_discard_cmd(struct kfs_sb_info *sbi,
 
 	if (zoned) {
 		struct kfs_free_seg_info *fi = &sbi->free_info;
+#ifdef CONFIG_BLK_DEV_ZONED
 		sector_t sector = (sector_t)(kfs_seg_to_blkaddr(sbi,
 								cmd->start_seg) <<
 					     (KFS_BLOCK_SHIFT - SECTOR_SHIFT));
 		sector_t nr_sects = (sector_t)((end_seg - cmd->start_seg) <<
 					       (KFS_BLOCKS_PER_SEG_SHIFT +
 						KFS_BLOCK_SHIFT - SECTOR_SHIFT));
+#endif
 		bool still_prefree = true;
 		int ret;
 
