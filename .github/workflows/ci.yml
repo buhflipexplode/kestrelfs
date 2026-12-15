@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: 0BSD
+name: KestrelFS CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  userspace:
+    name: Userspace & Test Suite (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential attr ${{ matrix.compiler == 'clang' && 'clang' || '' }}
+
+      - name: Build libkestrel, progs, and tests with strict -Werror
+        run: |
+          make CC="${{ matrix.compiler }}" -j"$(nproc)" lib progs tests
+
+      - name: Run non-root userspace verification suite (7/7)
+        run: |
+          make CC="${{ matrix.compiler }}" check
+
+      - name: Verify staged DESTDIR install and uninstall
+        run: |
+          STAGE="${RUNNER_TEMP:-/tmp}/kestrel-stage"
+          rm -rf "$STAGE"
+          make CC="${{ matrix.compiler }}" DESTDIR="$STAGE" PREFIX=/usr/local install
+          for tool in mkfs fsck dump tune resize scrub defrag; do
+            test -x "$STAGE/usr/local/sbin/${tool}.kestrel"
+            "$STAGE/usr/local/sbin/${tool}.kestrel" --version
+            "$STAGE/usr/local/sbin/${tool}.kestrel" --help >/dev/null 2>&1 || true
+          done
+          test -f "$STAGE/usr/local/lib/libkestrel.a"
+          find "$STAGE/usr/local/include" -name kfs_format.h | grep -q .
+          find "$STAGE/usr/local/include" -name kestrel.h | grep -q .
+          test -f "$STAGE/usr/local/share/man/man5/kestrel.5"
+          for tool in mkfs fsck dump tune resize scrub defrag; do
+            test -f "$STAGE/usr/local/share/man/man8/${tool}.kestrel.8"
+          done
+          make CC="${{ matrix.compiler }}" DESTDIR="$STAGE" PREFIX=/usr/local uninstall
+          for tool in mkfs fsck dump tune resize scrub defrag; do
+            test ! -e "$STAGE/usr/local/sbin/${tool}.kestrel"
+          done
+          rm -rf "$STAGE"
+
+  kernel-module:
+    name: Out-of-Tree Kernel Module Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install kernel headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential kmod "linux-headers-$(uname -r)"
+
+      - name: Build kestrel.ko against runner kernel headers (W=1)
+        run: |
+          make -C kernel KDIR="/lib/modules/$(uname -r)/build" W=1 -j"$(nproc)" modules
+          modinfo kernel/kestrel.ko
