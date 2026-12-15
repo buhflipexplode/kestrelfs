@@ -1,0 +1,84 @@
+.\" SPDX-License-Identifier: 0BSD
+.TH DUMP.KESTREL 8 "2026" "KestrelFS 1.0.0" "System Manager's Manual"
+.SH NAME
+dump.kestrel \- inspect KestrelFS on-disk structures
+.SH SYNOPSIS
+.B dump.kestrel
+.RI [ options ]
+.I device|image
+.SH DESCRIPTION
+.B dump.kestrel
+is a read-only forensic inspection tool for KestrelFS volumes and disk images.
+It decodes superblock mirrors, checkpoint packs, shadow SIT and NIT tables,
+active and sealed SSA reverse maps, inodes, extent trees, extended attributes,
+directory trees, and post-checkpoint RFR node chains.
+.SH OPTIONS
+.TP
+.BI \-\-meta-dev " dev"
+Companion conventional metadata device for Hybrid Zoned Topology B.
+.TP
+.BR \-s ", " \-\-sb
+Dump superblock mirrors (SB0, SB1, and SB2).
+.TP
+.BR \-c ", " \-\-cp
+Dump both alternating checkpoint packs (CP0 and CP1).
+.TP
+.BR \-S ", " \-\-sit
+Dump SIT summary and non-free segments.
+.TP
+.BR \-N ", " \-\-nit
+Dump all live NIT entries.
+.TP
+.BR \-A ", " \-\-ssa " " \fIseg\fR
+Dump the 512-entry SSA reverse map for Main Area segment
+.IR seg .
+.TP
+.BR \-i ", " \-\-inode " " \fIino\fR
+Dump inode metadata, extents, directory entries, and extended attributes for
+.IR ino .
+.TP
+.BR \-p ", " \-\-path " " \fIpath\fR
+Resolve
+.I path
+within the volume and dump its inode.
+.TP
+.BR \-r ", " \-\-rfr
+Walk
+.B CURSEG_HOT_NODE
+and
+.B CURSEG_WARM_NODE
+RFR chains following the latest checkpoint.
+.TP
+.BR \-t ", " \-\-tree
+List the full directory tree starting at the root inode.
+.TP
+.BR \-V ", " \-\-verify-data
+Verify per-4 KiB CRC32C data checksums when inspecting files or trees.
+.TP
+.BR \-x ", " \-\-cat " " \fIpath\fR
+Write raw file bytes of
+.I path
+to standard output.
+.TP
+.BR \-a ", " \-\-all
+Dump superblocks, checkpoints, SIT, NIT, RFR chains, and root inode.
+.TP
+.B \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Display usage information and exit.
+.SH EXIT STATUS
+.TP
+.B 0
+Inspection succeeded with no corruption detected.
+.TP
+.B 1
+Usage or operational I/O error.
+.TP
+.B 2
+On-disk metadata or data checksum corruption detected.
+.SH SEE ALSO
+.BR kestrel (5),
+.BR fsck.kestrel (8),
+.BR mkfs.kestrel (8)

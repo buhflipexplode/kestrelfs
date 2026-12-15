@@ -1,0 +1,46 @@
+.\" SPDX-License-Identifier: 0BSD
+.TH RESIZE.KESTREL 8 "2026" "KestrelFS 1.0.0" "System Manager's Manual"
+.SH NAME
+resize.kestrel \- offline expansion of a conventional KestrelFS filesystem
+.SH SYNOPSIS
+.B resize.kestrel
+.RI [ options ]
+.I device|image
+.SH DESCRIPTION
+.B resize.kestrel
+grows an unmounted conventional KestrelFS volume up to the target capacity
+within the metadata slack pre-allocated in the SIT and SSA regions (see
+.B \-\-max-size
+in
+.BR mkfs.kestrel (8)).
+It initializes new FREE SIT entries, shadow-writes updated SIT blocks, commits
+a new checkpoint with updated
+.B user_block_count
+and
+.B free_segment_count
+counters, relocates the backup superblock SB2 to the new final 4 KiB block,
+and updates SB0 and SB1.
+.SH OPTIONS
+.TP
+.BR \-s ", " \-\-size " " \fIN[K|M|G|T]\fR
+Target volume size (defaults to the full underlying device or image size).
+.TP
+.BR \-n ", " \-\-dry-run
+Validate geometry and print the expansion plan without writing to media.
+.TP
+.B \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Display usage information and exit.
+.SH EXIT STATUS
+.TP
+.B 0
+Expansion succeeded (or dry-run plan is valid).
+.TP
+.B 1
+Invalid size, insufficient metadata slack, or I/O error.
+.SH SEE ALSO
+.BR kestrel (5),
+.BR mkfs.kestrel (8),
+.BR fsck.kestrel (8)

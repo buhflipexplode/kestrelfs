@@ -1,0 +1,65 @@
+.\" SPDX-License-Identifier: 0BSD
+.TH TUNE.KESTREL 8 "2026" "KestrelFS 1.0.0" "System Manager's Manual"
+.SH NAME
+tune.kestrel \- view or adjust KestrelFS volume parameters
+.SH SYNOPSIS
+.B tune.kestrel
+.RI [ options ]
+.I device|image
+.SH DESCRIPTION
+.B tune.kestrel
+displays or modifies tunable superblock parameters on an unmounted KestrelFS
+volume, updating SB0, SB1, and tail SB2 atomically. When changing the volume
+UUID, the
+.B \-\-rekey
+flag is required so every metadata checksum, sealed SSA digest, and
+.B KFS_BLK_CSUM
+data CRC32C is re-signed under the newly derived
+.BR csum_seed .
+.SH OPTIONS
+.TP
+.B \-l
+List current superblock parameters without modifying the volume.
+.TP
+.BI \-L " label"
+Set the UTF-8 volume label (maximum 63 bytes).
+.TP
+.BI \-e " remount-ro|continue|panic"
+Set the default error handling policy.
+.TP
+.BI \-U " random|UUID"
+Assign a new volume UUID (requires
+.BR \-\-rekey ).
+.TP
+.B \-\-rekey
+Re-sign all metadata blocks, sealed SSA pairs, and data checksum blocks under
+the new volume checksum seed.
+.TP
+.BI \-O " [^]data_csum"
+Enable or disable safe read-only compatible feature flags.
+.TP
+.BI \-\-gc-min-free " 1..50"
+Set the foreground garbage collection free-segment trigger percentage.
+.TP
+.BI \-\-ipu-threshold " 0..100"
+Set the adaptive in-place update free-segment percentage threshold.
+.TP
+.BI \-\-meta-dev " path"
+Companion conventional metadata block device for Hybrid Zoned Topology B.
+.TP
+.B \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Display usage information and exit.
+.SH EXIT STATUS
+.TP
+.B 0
+Operation succeeded.
+.TP
+.B 1
+Invalid arguments, unsupported operation, or I/O error.
+.SH SEE ALSO
+.BR kestrel (5),
+.BR mkfs.kestrel (8),
+.BR fsck.kestrel (8)

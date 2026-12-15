@@ -1,0 +1,97 @@
+.\" SPDX-License-Identifier: 0BSD
+.TH MKFS.KESTREL 8 "2026" "KestrelFS 1.0.0" "System Manager's Manual"
+.SH NAME
+mkfs.kestrel \- create a KestrelFS filesystem
+.SH SYNOPSIS
+.B mkfs.kestrel
+.RI [ options ]
+.I device|image
+.SH DESCRIPTION
+.B mkfs.kestrel
+formats a block device or regular image file as a KestrelFS (v1.1) volume,
+initializing superblock mirrors (SB0, SB1, and tail SB2 on conventional
+volumes), dual-slot SIT and NIT regions, the root directory inode, and the
+initial committed checkpoint pack.
+.SH OPTIONS
+.TP
+.BI \-L " label"
+Set the UTF-8 volume label (up to 64 bytes).
+.TP
+.BI \-U " uuid"
+Set an explicit RFC 4122 volume UUID (otherwise generated randomly).
+.TP
+.BI \-d " dir"
+Populate the new filesystem offline from an existing host directory tree,
+including regular files, inline and multi-level extent data, checksums,
+subdirectories, hard links, symbolic links, and extended attributes.
+.TP
+.BI \-s " size"
+Create or truncate an image file to
+.I size
+(supports K, M, G, and T suffixes).
+.TP
+.BI \-H " 2|4|6"
+Number of active open log heads (default: 6).
+.TP
+.BI \-S " segs"
+Segments per section (default: 1).
+.TP
+.BI \-Z " secs"
+Sections per zone (default: 1).
+.TP
+.BI \-e " remount-ro|continue|panic"
+Set the default superblock error handling policy.
+.TP
+.BI \-O " feat[,...]"
+Enable or disable comma-separated format features:
+.BR data_csum ,
+.BR ^data_csum ,
+.BR zoned .
+.TP
+.BI \-\-meta-dev " dev"
+Companion conventional metadata block device for Hybrid Zoned Topology B.
+.TP
+.B \-\-zoned
+Enable the Hybrid Zoned profile.
+.TP
+.BI \-\-max-size " size"
+Pre-size SIT, NIT, and SSA metadata regions to allow future offline expansion
+with
+.BR resize.kestrel (8)
+up to
+.IR size .
+.TP
+.B \-K
+Skip initial block-device discard.
+.TP
+.B \-f
+Force overwrite of an existing filesystem signature.
+.TP
+.B \-q
+Suppress informational output.
+.TP
+.B \-v
+Enable verbose formatting output.
+.TP
+.B \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Display usage information and exit.
+.SH ENVIRONMENT
+.TP
+.B SOURCE_DATE_EPOCH
+When set to a UNIX timestamp, produces deterministic timestamps and companion
+metadata UUIDs for reproducible image builds.
+.SH EXIT STATUS
+.TP
+.B 0
+Formatting succeeded.
+.TP
+.B 1
+Invalid arguments or I/O error.
+.SH SEE ALSO
+.BR kestrel (5),
+.BR fsck.kestrel (8),
+.BR dump.kestrel (8),
+.BR resize.kestrel (8)

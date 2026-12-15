@@ -1,0 +1,81 @@
+.\" SPDX-License-Identifier: 0BSD
+.TH FSCK.KESTREL 8 "2026" "KestrelFS 1.0.0" "System Manager's Manual"
+.SH NAME
+fsck.kestrel \- check and repair a KestrelFS filesystem
+.SH SYNOPSIS
+.B fsck.kestrel
+.RI [ options ]
+.I device|image
+.SH DESCRIPTION
+.B fsck.kestrel
+performs a deterministic five-pass offline audit and optional repair of an
+unmounted KestrelFS volume:
+.IP "Pass 0"
+Validate and heal SB0/SB1/SB2 mirrors, select the latest valid checkpoint pack,
+replay complete committed transaction-ID RFR chains (discarding torn or
+incomplete transactions), and verify shadow SIT and NIT blocks.
+.IP "Pass 1"
+Audit live NIT entries, reuse generation tags, inode headers, inline xattr tail
+bounds, and reclaim unlinked orphan inodes.
+.IP "Pass 2"
+Walk inline and multi-level extent B+trees, checksum nodes, and external xattr
+blocks with a 2-bit-per-block claim map to detect and resolve overlapping or
+cross-linked physical blocks.
+.IP "Pass 3"
+Validate inline and SipHash MLHT directory graphs from the root inode, break
+directory cycles, verify UTF-8 names and file types, reconnect unreachable
+live inodes to
+.IR /lost+found ,
+and recompute exact link counts.
+.IP "Pass 4"
+Verify and reconstruct exact SIT validity bitmaps and Region 4 sealed SSA
+blocks, committing a fresh clean checkpoint on repair.
+.SH OPTIONS
+.TP
+.B \-n
+Read-only check; make no modifications to the filesystem.
+.TP
+.B \-y
+Repair all fixable inconsistencies without prompting.
+.TP
+.BR \-p ", " \-a
+Automatic safe repair; skips cleanly unmounted volumes unless
+.B \-f
+is also given.
+.TP
+.B \-f
+Force a full five-pass check even if the volume was cleanly unmounted.
+.TP
+.BR \-D ", " \-\-verify-data
+Verify per-4 KiB CRC32C checksums on all checksummed file data blocks.
+.TP
+.BI \-\-meta-dev " path"
+Companion conventional metadata block device for Hybrid Zoned Topology B.
+.TP
+.B \-v
+Verbose diagnostic output.
+.TP
+.B \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Display usage information and exit.
+.SH EXIT STATUS
+The exit code is a bitmask:
+.TP
+.B 0
+No errors detected.
+.TP
+.B 1
+Filesystem errors corrected.
+.TP
+.B 4
+Filesystem errors left uncorrected.
+.TP
+.B 8
+Usage or operational I/O error.
+.SH SEE ALSO
+.BR kestrel (5),
+.BR mkfs.kestrel (8),
+.BR dump.kestrel (8),
+.BR scrub.kestrel (8)

@@ -1,0 +1,71 @@
+.\" SPDX-License-Identifier: 0BSD
+.TH DEFRAG.KESTREL 8 "2026" "KestrelFS 1.0.0" "System Manager's Manual"
+.SH NAME
+defrag.kestrel \- online extent defragmenter for KestrelFS
+.SH SYNOPSIS
+.B defrag.kestrel
+.RI [ options ]
+.IR path ...
+.SH DESCRIPTION
+.B defrag.kestrel
+inspects file fragmentation via
+.B FS_IOC_FIEMAP
+and rewrites fragmented, non-inline, allocated written extents in contiguous
+1 MiB copy-on-write chunks followed by
+.BR fsync (2).
+Inode numbers, hard links, extended attributes, sparse holes, unwritten
+preallocations, and timestamps are preserved.
+.SH OPTIONS
+.TP
+.BR \-r ", " \-\-recursive
+Recurse into directories without crossing filesystem mount boundaries or
+following symbolic links.
+.TP
+.BR \-m ", " \-\-min-extents " " \fIN\fR
+Only rewrite regular files having at least
+.I N
+extents (default: 2).
+.TP
+.BR \-n ", " \-\-dry-run
+Report fragmented candidate files without modifying them.
+.TP
+.BR \-g ", " \-\-gc\fR[\fB=\fIN\fR]
+Invoke
+.B KFS_IOC_GC_RUN
+after defragmenting files (optionally cleaning up to
+.I N
+segments).
+.TP
+.BR \-u ", " \-\-urgent
+Pass
+.B KFS_GC_F_URGENT
+(greedy selection) when invoking garbage collection.
+.TP
+.BR \-c ", " \-\-checkpoint
+Invoke
+.B KFS_IOC_CHECKPOINT
+after defragmentation and garbage collection so PREFREE segments promote to
+FREE.
+.TP
+.BR \-v ", " \-\-verbose
+Print per-file before and after extent counts.
+.TP
+.B \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Display usage information and exit.
+.SH EXIT STATUS
+.TP
+.B 0
+All targeted paths processed cleanly.
+.TP
+.B 1
+One or more files or ioctl calls failed.
+.TP
+.B 2
+Invalid command-line usage.
+.SH SEE ALSO
+.BR kestrel (5),
+.BR scrub.kestrel (8),
+.BR fsck.kestrel (8)

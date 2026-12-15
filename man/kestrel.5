@@ -1,0 +1,88 @@
+.\" SPDX-License-Identifier: 0BSD
+.TH KESTREL 5 "2026" "KestrelFS 1.0.0" "File Formats Manual"
+.SH NAME
+kestrel \- KestrelFS flash-friendly log-structured filesystem
+.SH DESCRIPTION
+.B KestrelFS
+(filesystem type
+.BR kestrel )
+is a 64-bit hybrid log-structured Linux filesystem designed for flash storage,
+deterministic crash consistency, and end-to-end metadata and optional data
+integrity.
+.PP
+Key architectural properties include 4 KiB blocks grouped into 2 MiB segments
+(512 blocks), a dual-slot shadow-paged Node Indirection Table (NIT) with 48-bit
+logical Node IDs and 16-bit reuse generations, up to six temperature-separated
+open log heads, alternating atomic checkpoint packs (CP0 and CP1),
+transaction-ID isolated Roll-Forward Recovery (RFR) for
+.BR fsync (2)
+and atomic
+.BR rename (2),
+UUID-seeded XXH64 metadata block checksums, and optional per-4 KiB seeded
+CRC32C data checksums stored in
+.B KFS_BLK_CSUM
+nodes.
+.SH MOUNT OPTIONS
+Mount options are parsed through the Linux
+.B fs_context
+API and may be adjusted on remount:
+.TP
+.BI errors= remount-ro | continue | panic
+Define runtime behavior on metadata or data checksum corruption (overrides the
+superblock default).
+.B remount-ro
+is the default.
+.TP
+.BR data_csum " / " nodata_csum
+Enable or disable per-4 KiB data CRC32C protection on newly created regular
+files.
+.TP
+.BR discard " / " nodiscard
+Enable (default) or disable asynchronous discard of promoted FREE segments.
+.TP
+.BR bg_gc " / " nobg_gc
+Enable (default) or disable background cost-benefit garbage collection.
+.TP
+.BI active_heads= 2 | 4 | 6
+Override the active open log head count (clamped by zoned device open-zone
+limits when applicable).
+.TP
+.BI meta_dev= path
+Specify the companion conventional block device holding Regions 0\-4 in Hybrid
+Zoned Topology B
+.RB ( KFS_FEAT_INCOMPAT_COMPDEV ).
+.SH SYSFS TELEMETRY
+Each mounted volume exposes live counters under
+.IR /sys/fs/kestrel/<bdev>/ :
+.TP
+.B cp_ver
+Current committed checkpoint generation.
+.TP
+.B free_segments
+Main Area segments currently in the FREE state.
+.TP
+.B prefree_segments
+Emptied segments awaiting Checkpoint N+1 promotion before discard, zone reset,
+or reallocation.
+.TP
+.B valid_blocks
+Total live 4 KiB blocks in the Main Area.
+.TP
+.B device_bytes_written
+Total host bytes submitted to underlying block devices.
+.TP
+.B vfs_bytes_written
+Total user bytes written via VFS write operations.
+.TP
+.B fs_waf_x100
+Filesystem write amplification factor multiplied by 100.
+.SH FILES
+.I /sys/fs/kestrel/
+.SH SEE ALSO
+.BR mkfs.kestrel (8),
+.BR fsck.kestrel (8),
+.BR dump.kestrel (8),
+.BR tune.kestrel (8),
+.BR resize.kestrel (8),
+.BR scrub.kestrel (8),
+.BR defrag.kestrel (8)

@@ -1,0 +1,65 @@
+.\" SPDX-License-Identifier: 0BSD
+.TH SCRUB.KESTREL 8 "2026" "KestrelFS 1.0.0" "System Manager's Manual"
+.SH NAME
+scrub.kestrel \- online integrity scrubber and flash telemetry inspector
+.SH SYNOPSIS
+.B scrub.kestrel
+.RI [ options ]
+.I mountpoint
+.SH DESCRIPTION
+.B scrub.kestrel
+verifies metadata and optional per-4 KiB data checksums on a mounted KestrelFS
+volume by invoking
+.B KFS_IOC_SCRUB_START
+and optionally displays live volume counters and filesystem write amplification
+(FS-WAF) via
+.BR KFS_IOC_GET_STATS .
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-data
+Verify metadata (NIT, SIT, sealed SSA, live nodes) and
+.B KFS_BLK_CSUM
+data blocks (default).
+.TP
+.BR \-m ", " \-\-meta-only
+Verify metadata only, skipping data block CRC32C reads.
+.TP
+.BR \-s ", " \-\-start-seg " " \fIN\fR
+First Main Area segment index to scrub (default: 0).
+.TP
+.BR \-e ", " \-\-end-seg " " \fIN\fR
+Exclusive end Main Area segment index (0 means end of volume).
+.TP
+.BR \-b ", " \-\-batch-segs " " \fIN\fR
+Scrub
+.I N
+segments per ioctl call and print incremental progress.
+.TP
+.BR \-S ", " \-\-stats
+Print volume statistics and FS-WAF after scrubbing.
+.TP
+.B \-\-stats-only
+Print volume statistics and FS-WAF without running a scrub pass.
+.TP
+.BR \-q ", " \-\-quiet
+Suppress progress output; print only errors.
+.TP
+.B \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Display usage information and exit.
+.SH EXIT STATUS
+.TP
+.B 0
+Scrub completed with zero integrity errors detected.
+.TP
+.B 1
+Corruption detected; the first corrupt physical block address is reported.
+.TP
+.B 2
+Invalid arguments or operational ioctl failure.
+.SH SEE ALSO
+.BR kestrel (5),
+.BR fsck.kestrel (8),
+.BR defrag.kestrel (8)
