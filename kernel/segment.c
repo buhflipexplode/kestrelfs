@@ -488,8 +488,12 @@ static void kfs_issue_discard_cmd(struct kfs_sb_info *sbi,
 		if (!still_prefree)
 			return;
 
+#ifdef CONFIG_BLK_DEV_ZONED
 		ret = blkdev_zone_mgmt(bdev, REQ_OP_ZONE_RESET,
 				       sector, nr_sects);
+#else
+		ret = -EOPNOTSUPP;
+#endif
 		if (ret) {
 			/*
 			 * Leave section in KFS_SEG_PREFREE so a subsequent CP
