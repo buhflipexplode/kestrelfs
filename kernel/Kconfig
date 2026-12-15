@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0 OR 0BSD
+config KESTREL_FS
+	tristate "KestrelFS filesystem support"
+	depends on BLOCK
+	select FS_IOMAP
+	select XXHASH
+	select CRC32
+	help
+	  KestrelFS is a 64-bit hybrid log-structured filesystem for flash
+	  storage featuring shadow-paged Node Indirection Tables (NIT),
+	  multi-head temperature-separated logging, alternating atomic
+	  checkpoints, transaction-ID Roll-Forward Recovery (RFR), seeded
+	  XXH64 metadata checksums, and optional per-4 KiB CRC32C data
+	  integrity.
+
+	  To compile this filesystem support as a module, choose M here: the
+	  module will be called kestrel.
+
+	  If unsure, say N.

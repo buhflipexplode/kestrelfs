@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0 OR 0BSD
+obj-m += kestrel.o
+
+ccflags-y += -I$(src)/../include
+
+kestrel-y := \
+	super.o \
+	checkpoint.o \
+	recovery.o \
+	segment.o \
+	gc.o \
+	inode.o \
+	extent.o \
+	file.o \
+	dir.o \
+	xattr.o \
+	csum.o
