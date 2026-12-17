@@ -878,6 +878,20 @@ int kfs_write_checkpoint(struct kfs_sb_info *sbi, bool is_umount)
 		goto out_free;
 	}
 
+	/*
+	 * Phase 1b: pause new CoW data writeback allocations and drain all
+	 * in-flight CoW bios + ioend workers BEFORE acquiring cp_rwsem write
+	 * so no allocated SIT data block is ever snapshotted into a checkpoint
+	 * prior to its extent insertion.
+	 */
+	spin_lock(&sbi->cow_io_lock);
+	sbi->cp_draining++;
+	spin_unlock(&sbi->cow_io_lock);
+
+	wait_event(sbi->cow_io_wait,
+		   READ_ONCE(sbi->inflight_cow_ios) == 0 ||
+		   kfs_is_shutdown(sbi));
+
 	/* Phase 2: freeze metadata mutations and commit an atomic CP pack. */
 	down_write(&sbi->cp_rwsem);
 
@@ -923,6 +937,11 @@ int kfs_write_checkpoint(struct kfs_sb_info *sbi, bool is_umount)
 			 * single fallback slot below.
 			 */
 			up_write(&sbi->cp_rwsem);
+			spin_lock(&sbi->cow_io_lock);
+			if (sbi->cp_draining > 0)
+				sbi->cp_draining--;
+			spin_unlock(&sbi->cow_io_lock);
+			wake_up_all(&sbi->cow_io_wait);
 			iput(inode);
 			goto out_put_deferred;
 		}
@@ -1303,6 +1322,12 @@ int kfs_write_checkpoint(struct kfs_sb_info *sbi, bool is_umount)
 
 out_unlock:
 	up_write(&sbi->cp_rwsem);
+
+	spin_lock(&sbi->cow_io_lock);
+	if (sbi->cp_draining > 0)
+		sbi->cp_draining--;
+	spin_unlock(&sbi->cow_io_lock);
+	wake_up_all(&sbi->cow_io_wait);
 
 out_put_deferred:
 	for (i = 0; i < put_cnt; i++)

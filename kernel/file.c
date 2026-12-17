@@ -469,10 +469,15 @@ static int kfs_iomap_begin_dio_write(struct inode *inode, loff_t pos,
 	}
 
 	/*
-	 * CoW path: allocate a contiguous run of physical blocks from curseg.
-	 * Extent insertion happens in kfs_dio_submit_io() ONLY after the data
-	 * bio completes on media.
+	 * CoW path: hold an inflight CoW I/O reference across allocation ->
+	 * bio submission -> extent insertion -> kfs_iomap_end() so a
+	 * checkpoint never snapshots allocated SIT bits before their extent
+	 * is inserted.
 	 */
+	up_read(&sbi->cp_rwsem);
+	kfs_cow_io_enter(sbi);
+	down_read(&sbi->cp_rwsem);
+
 	while (run < nr_blks) {
 		u64 pblk = KFS_NULL_BLKADDR;
 		enum kfs_curseg_type hint =
@@ -485,6 +490,7 @@ static int kfs_iomap_begin_dio_write(struct inode *inode, loff_t pos,
 				break;
 			}
 			up_read(&sbi->cp_rwsem);
+			kfs_cow_io_put(sbi);
 			return ret;
 		}
 		if (run == 0) {
@@ -672,21 +678,24 @@ static int kfs_iomap_end(struct inode *inode, loff_t pos, loff_t length,
 	 * DIO write mapping so SIT never leaks allocated blocks.
 	 */
 	if ((flags & IOMAP_DIRECT) && (flags & IOMAP_WRITE) &&
-	    (iomap->flags & IOMAP_F_PRIVATE) && !kfs_is_shutdown(sbi)) {
-		u64 submitted = (written > 0) ?
-				round_up((u64)written, KFS_BLOCK_SIZE) : 0;
+	    (iomap->flags & IOMAP_F_PRIVATE)) {
+		if (!kfs_is_shutdown(sbi)) {
+			u64 submitted = (written > 0) ?
+					round_up((u64)written, KFS_BLOCK_SIZE) : 0;
 
-		if (submitted < iomap->length) {
-			u64 pblk = (iomap->addr + submitted) >> KFS_BLOCK_SHIFT;
-			u32 leftover = (u32)((iomap->length - submitted) >>
-					     KFS_BLOCK_SHIFT);
-			u32 i;
+			if (submitted < iomap->length) {
+				u64 pblk = (iomap->addr + submitted) >> KFS_BLOCK_SHIFT;
+				u32 leftover = (u32)((iomap->length - submitted) >>
+						     KFS_BLOCK_SHIFT);
+				u32 i;
 
-			down_read(&sbi->cp_rwsem);
-			for (i = 0; i < leftover; i++)
-				kfs_invalidate_block(sbi, pblk + i);
-			up_read(&sbi->cp_rwsem);
+				down_read(&sbi->cp_rwsem);
+				for (i = 0; i < leftover; i++)
+					kfs_invalidate_block(sbi, pblk + i);
+				up_read(&sbi->cp_rwsem);
+			}
 		}
+		kfs_cow_io_put(sbi);
 	}
 
 	return 0;
@@ -807,6 +816,7 @@ static void kfs_ioend_worker(struct work_struct *work)
 		}
 		kfs_release_delalloc(sbi, w->nr_blks);
 		iomap_finish_ioends(ioend, err);
+		kfs_cow_io_put(sbi);
 		kfree(w);
 		return;
 	}
@@ -841,6 +851,7 @@ static void kfs_ioend_worker(struct work_struct *work)
 
 	kfs_release_delalloc(sbi, w->nr_blks);
 	iomap_finish_ioends(ioend, err);
+	kfs_cow_io_put(sbi);
 	kfree(w);
 }
 
@@ -931,7 +942,22 @@ static int kfs_prepare_ioend(struct iomap_ioend *ioend, int status)
 		return status;
 	}
 
-	has_csum = !status && kfs_ioend_is_cow(ioend) &&
+	if (status) {
+		if (kfs_ioend_is_cow(ioend) && !kfs_is_shutdown(sbi)) {
+			u64 pblk = ioend->io_sector >>
+				   (KFS_BLOCK_SHIFT - SECTOR_SHIFT);
+			u32 i;
+
+			down_read(&sbi->cp_rwsem);
+			for (i = 0; i < nr_blks; i++)
+				kfs_invalidate_block(sbi, pblk + i);
+			up_read(&sbi->cp_rwsem);
+		}
+		kfs_release_delalloc(sbi, nr_blks);
+		return status;
+	}
+
+	has_csum = kfs_ioend_is_cow(ioend) &&
 		   kfs_inode_has_data_csum(ki);
 
 	w = kzalloc(struct_size(w, csums, has_csum ? nr_blks : 0), GFP_NOFS);
@@ -980,12 +1006,12 @@ static int kfs_prepare_ioend(struct iomap_ioend *ioend, int status)
 			return csum_err;
 		}
 	}
-	if (!status)
-		atomic64_add(bio_bytes, &sbi->device_bytes_written);
+	atomic64_add(bio_bytes, &sbi->device_bytes_written);
 
+	kfs_cow_io_get(sbi);
 	ioend->io_bio.bi_private = w;
 	ioend->io_bio.bi_end_io = kfs_writepage_end_bio;
-	return status;
+	return 0;
 }
 
 #if KFS_IOMAP_NEW_WRITEBACK
@@ -1073,19 +1099,29 @@ static void kfs_readahead(struct readahead_control *rac)
 static int kfs_writepages(struct address_space *mapping,
 			  struct writeback_control *wbc)
 {
+	struct kfs_sb_info *sbi = KFS_SB(mapping->host->i_sb);
+	int ret;
+
+	kfs_cow_io_enter(sbi);
 #if KFS_IOMAP_NEW_WRITEBACK
-	struct iomap_writepage_ctx wpc = {
-		.inode	= mapping->host,
-		.wbc	= wbc,
-		.ops	= &kfs_writeback_ops,
-	};
+	{
+		struct iomap_writepage_ctx wpc = {
+			.inode	= mapping->host,
+			.wbc	= wbc,
+			.ops	= &kfs_writeback_ops,
+		};
 
-	return iomap_writepages(&wpc);
+		ret = iomap_writepages(&wpc);
+	}
 #else
-	struct iomap_writepage_ctx wpc = { };
+	{
+		struct iomap_writepage_ctx wpc = { };
 
-	return iomap_writepages(mapping, wbc, &wpc, &kfs_writeback_ops);
+		ret = iomap_writepages(mapping, wbc, &wpc, &kfs_writeback_ops);
+	}
 #endif
+	kfs_cow_io_put(sbi);
+	return ret;
 }
 
 /*
@@ -2026,10 +2062,12 @@ long kfs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			if (!sb_rdonly(sb) && !kfs_is_shutdown(sbi))
 				kfs_write_checkpoint(sbi, true);
 			set_bit(KFS_SBI_SHUTDOWN, &sbi->sb_flags);
+			wake_up_all(&sbi->cow_io_wait);
 			return 0;
 		}
 		if (flags == KFS_SHUTDOWN_NOFLUSH) {
 			set_bit(KFS_SBI_SHUTDOWN, &sbi->sb_flags);
+			wake_up_all(&sbi->cow_io_wait);
 			return 0;
 		}
 		return -EINVAL;

@@ -762,8 +762,10 @@ static void kfs_shutdown_sb(struct super_block *sb)
 {
 	struct kfs_sb_info *sbi = KFS_SB(sb);
 
-	if (sbi)
+	if (sbi) {
 		set_bit(KFS_SBI_SHUTDOWN, &sbi->sb_flags);
+		wake_up_all(&sbi->cow_io_wait);
+	}
 }
 
 static int kfs_statfs(struct dentry *dentry, struct kstatfs *buf)
@@ -956,6 +958,8 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	opts->meta_dev_path = NULL;
 
 	init_rwsem(&sbi->cp_rwsem);
+	spin_lock_init(&sbi->cow_io_lock);
+	init_waitqueue_head(&sbi->cow_io_wait);
 	init_rwsem(&sbi->nit_rwsem);
 	init_rwsem(&sbi->sit_rwsem);
 	xa_init(&sbi->nit_xa);
@@ -1357,4 +1361,4 @@ module_exit(kfs_exit);
 MODULE_LICENSE("Dual BSD/GPL");
 MODULE_AUTHOR("buhflipexplode <buhflipexplode@proton.me>");
 MODULE_DESCRIPTION("KestrelFS flash-friendly log-structured filesystem");
-MODULE_VERSION("1.0.1");
+MODULE_VERSION("1.0.2");

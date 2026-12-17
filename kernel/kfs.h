@@ -226,6 +226,10 @@ struct kfs_sb_info {
 
 	/* Checkpoint & RFR serialization. */
 	struct rw_semaphore	cp_rwsem;	/* Rank 6 */
+	spinlock_t		cow_io_lock;	/* Rank 11 leaf lock */
+	wait_queue_head_t	cow_io_wait;
+	u32			inflight_cow_ios;
+	u32			cp_draining;
 	u64			cp_ver;
 	u64			cp_epoch;
 	atomic64_t		next_tx_id;
@@ -386,6 +390,42 @@ static inline bool kfs_is_shutdown(const struct kfs_sb_info *sbi)
 static inline bool kfs_inode_has_data_csum(const struct kfs_inode_info *ki)
 {
 	return (ki->i_flags & KFS_INODE_DATA_CSUM) != 0;
+}
+
+static inline void kfs_cow_io_enter(struct kfs_sb_info *sbi)
+{
+	for (;;) {
+		spin_lock(&sbi->cow_io_lock);
+		if (sbi->cp_draining == 0 || kfs_is_shutdown(sbi)) {
+			sbi->inflight_cow_ios++;
+			spin_unlock(&sbi->cow_io_lock);
+			return;
+		}
+		spin_unlock(&sbi->cow_io_lock);
+		wait_event(sbi->cow_io_wait,
+			   READ_ONCE(sbi->cp_draining) == 0 ||
+			   kfs_is_shutdown(sbi));
+	}
+}
+
+static inline void kfs_cow_io_get(struct kfs_sb_info *sbi)
+{
+	spin_lock(&sbi->cow_io_lock);
+	sbi->inflight_cow_ios++;
+	spin_unlock(&sbi->cow_io_lock);
+}
+
+static inline void kfs_cow_io_put(struct kfs_sb_info *sbi)
+{
+	bool wake;
+
+	spin_lock(&sbi->cow_io_lock);
+	if (sbi->inflight_cow_ios > 0)
+		sbi->inflight_cow_ios--;
+	wake = (sbi->inflight_cow_ios == 0);
+	spin_unlock(&sbi->cow_io_lock);
+	if (wake)
+		wake_up_all(&sbi->cow_io_wait);
 }
 
 static inline void kfs_mark_inode_need_cp(struct kfs_sb_info *sbi,
