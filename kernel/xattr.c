@@ -312,6 +312,7 @@ static int kfs_xattr_free_ext_locked(struct inode *inode)
 				   (loff_t)nid << PAGE_SHIFT,
 				   (((loff_t)nid + 1) << PAGE_SHIFT) - 1);
 
+	kfs_mark_inode_need_cp(sbi, inode);
 	return kfs_nid_free(sbi, nid);
 }
 

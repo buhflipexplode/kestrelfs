@@ -1597,7 +1597,8 @@ static struct rfr_tx *find_or_add_tx(struct rfr_tx **txs, size_t *cnt,
 static uint64_t rfr_resolve_aux_owner_ino(const struct rfr_tx *t,
 					  uint16_t blk_type, uint64_t nid)
 {
-	uint64_t fallback_ino = 0;
+	uint64_t single_ino = 0;
+	uint32_t inode_cnt = 0;
 
 	for (uint32_t k = 0; k < t->tx_total; k++) {
 		const struct rfr_blk *b = t->blks[k];
@@ -1606,8 +1607,6 @@ static uint64_t rfr_resolve_aux_owner_ino(const struct rfr_tx *t,
 			const struct kfs_inode *in = (const void *)b->data;
 			uint64_t ino = kfs_le64_to_cpu(in->ino);
 
-			if (fallback_ino == 0)
-				fallback_ino = ino;
 			if (blk_type == KFS_BLK_XATTR &&
 			    kfs_nid_gen_nid(kfs_le64_to_cpu(in->xattr_nid_gen)) == nid)
 				return ino;
@@ -1630,12 +1629,16 @@ static uint64_t rfr_resolve_aux_owner_ino(const struct rfr_tx *t,
 						return ino;
 				}
 			}
+
+			if (inode_cnt == 0)
+				single_ino = ino;
+			else if (single_ino != ino)
+				single_ino = 0;
+			inode_cnt++;
 		} else if (b->blk_type == KFS_BLK_EXT_NODE) {
 			const struct kfs_ext_node *en = (const void *)b->data;
 			uint64_t ino = kfs_le64_to_cpu(en->nhdr.owner_ino);
 
-			if (fallback_ino == 0)
-				fallback_ino = ino;
 			if (blk_type == KFS_BLK_CSUM &&
 			    kfs_le16_to_cpu(en->nhdr.level) == 0) {
 				uint16_t cnt = kfs_le16_to_cpu(en->nhdr.entries);
@@ -1652,7 +1655,7 @@ static uint64_t rfr_resolve_aux_owner_ino(const struct rfr_tx *t,
 			}
 		}
 	}
-	return fallback_ino;
+	return single_ino;
 }
 
 /*
@@ -1824,6 +1827,8 @@ static int pass0_rfr_replay(struct fsck_ctx *ctx)
 
 				nr->blk_addr = rb->blkaddr;
 				nr->flags &= ~KFS_NIT_FLAG_PREFREE;
+				if (was_prefree)
+					nr->gen = (nr->gen + 1U) & KFS_NID_GEN_MASK;
 				if (rb->blk_type == KFS_BLK_INODE) {
 					const struct kfs_inode *in = (const void *)rb->data;
 					nr->ino = kfs_le64_to_cpu(in->ino);

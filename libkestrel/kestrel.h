@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define KFS_PROGS_VERSION	"1.0.0"
+#define KFS_PROGS_VERSION	"1.0.1"
 
 /* Streaming XXH64 state (layout-independent pure 0BSD implementation). */
 struct kfs_xxh64_state {

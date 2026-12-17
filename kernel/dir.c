@@ -1360,10 +1360,12 @@ static int kfs_dir_fsync(struct file *file, loff_t start, loff_t end,
 	 * newly allocated child inodes or orphan removals not yet in a CP, so
 	 * commit a full checkpoint when KFS_FI_NEED_CP is set.
 	 */
-	if (test_bit(KFS_FI_NEED_CP, &ki->state_flags)) {
+	if (kfs_inode_needs_cp(sbi, inode)) {
 		err = kfs_write_checkpoint(sbi, false);
-		if (!err)
+		if (!err) {
 			clear_bit(KFS_FI_NEED_CP, &ki->state_flags);
+			clear_bit(KFS_FI_NEW_INODE, &ki->state_flags);
+		}
 		return err;
 	}
 
@@ -1406,18 +1408,20 @@ static int kfs_create(struct mnt_idmap *idmap, struct inode *dir,
 	if (kfs_is_shutdown(sbi))
 		return -EIO;
 
+	down_read(&sbi->cp_rwsem);
 	inode = kfs_new_inode(idmap, dir, mode);
-	if (IS_ERR(inode))
+	if (IS_ERR(inode)) {
+		up_read(&sbi->cp_rwsem);
 		return PTR_ERR(inode);
+	}
 
 	KFS_I(inode)->i_parent_ino = dir->i_ino;
 
-	down_read(&sbi->cp_rwsem);
 	err = kfs_dir_add_entry(dir, &dentry->d_name, inode->i_ino,
 				KFS_FT_REG_FILE);
 	if (!err) {
 		inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
-		set_bit(KFS_FI_NEED_CP, &KFS_I(dir)->state_flags);
+		kfs_mark_inode_need_cp(sbi, dir);
 		kfs_mark_inode_dirty_meta(dir);
 		kfs_mark_inode_dirty_meta(inode);
 	}
@@ -1454,7 +1458,7 @@ static int kfs_link(struct dentry *old_dentry, struct inode *dir,
 		inc_nlink(inode);
 		inode_set_ctime_current(inode);
 		inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
-		set_bit(KFS_FI_NEED_CP, &KFS_I(dir)->state_flags);
+		kfs_mark_inode_need_cp(sbi, dir);
 		kfs_mark_inode_dirty_meta(inode);
 		kfs_mark_inode_dirty_meta(dir);
 	}
@@ -1490,7 +1494,7 @@ static int kfs_unlink(struct inode *dir, struct dentry *dentry)
 		 */
 		if (inode->i_nlink == 0)
 			kfs_add_orphan(sbi, inode);
-		set_bit(KFS_FI_NEED_CP, &KFS_I(dir)->state_flags);
+		kfs_mark_inode_need_cp(sbi, dir);
 		kfs_mark_inode_dirty_meta(inode);
 		kfs_mark_inode_dirty_meta(dir);
 	}
@@ -1514,15 +1518,16 @@ static int kfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 	if (len == 0 || len >= KFS_BLOCK_SIZE)
 		return -ENAMETOOLONG;
 
+	down_read(&sbi->cp_rwsem);
 	inode = kfs_new_inode(idmap, dir, S_IFLNK | 0777);
-	if (IS_ERR(inode))
+	if (IS_ERR(inode)) {
+		up_read(&sbi->cp_rwsem);
 		return PTR_ERR(inode);
+	}
 
 	ki = KFS_I(inode);
 	ki->i_parent_ino = dir->i_ino;
 	front_cap = KFS_INODE_PAYLOAD_SIZE - ki->i_inline_xattr_len;
-
-	down_read(&sbi->cp_rwsem);
 
 	if (len < front_cap) {
 		struct folio *folio;
@@ -1571,22 +1576,12 @@ static int kfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 		map.physical_blk = phys;
 		map.len = 1;
 
-		if (kfs_inode_has_data_csum(ki)) {
-			u32 csum = kfs_data_csum(sbi->csum_seed, buf);
-
-			err = kfs_csum_store_block(inode, 0, csum,
-						   &map.csum_nid_gen,
-						   &map.csum_off);
-			if (err) {
-				kfs_invalidate_block(sbi, phys);
-				kfree(buf);
-				goto out_unlock;
-			}
-			map.flags = KFS_EXT_CSUM_VALID;
-		}
+		err = kfs_ext_insert_csum(inode, &map,
+					  kfs_inode_has_data_csum(ki),
+					  kfs_inode_has_data_csum(ki) ?
+					  kfs_data_csum(sbi->csum_seed, buf) :
+					  0);
 		kfree(buf);
-
-		err = kfs_ext_insert(inode, &map);
 		if (err) {
 			kfs_invalidate_block(sbi, phys);
 			goto out_unlock;
@@ -1598,7 +1593,7 @@ static int kfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 				KFS_FT_SYMLINK);
 	if (!err) {
 		inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
-		set_bit(KFS_FI_NEED_CP, &KFS_I(dir)->state_flags);
+		kfs_mark_inode_need_cp(sbi, dir);
 		kfs_mark_inode_dirty_meta(dir);
 		kfs_mark_inode_dirty_meta(inode);
 	}
@@ -1711,13 +1706,15 @@ static int kfs_mkdir_common(struct mnt_idmap *idmap, struct inode *dir,
 	if (dir->i_nlink >= KFS_LINK_MAX)
 		return -EMLINK;
 
+	down_read(&sbi->cp_rwsem);
 	inode = kfs_new_inode(idmap, dir, S_IFDIR | mode);
-	if (IS_ERR(inode))
+	if (IS_ERR(inode)) {
+		up_read(&sbi->cp_rwsem);
 		return PTR_ERR(inode);
+	}
 
 	set_nlink(inode, 2);
 
-	down_read(&sbi->cp_rwsem);
 	err = kfs_dir_init_empty(inode, dir);
 	if (!err)
 		err = kfs_dir_add_entry(dir, &dentry->d_name, inode->i_ino,
@@ -1725,7 +1722,7 @@ static int kfs_mkdir_common(struct mnt_idmap *idmap, struct inode *dir,
 	if (!err) {
 		inc_nlink(dir);
 		inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
-		set_bit(KFS_FI_NEED_CP, &KFS_I(dir)->state_flags);
+		kfs_mark_inode_need_cp(sbi, dir);
 		kfs_mark_inode_dirty_meta(dir);
 		kfs_mark_inode_dirty_meta(inode);
 	}
@@ -1768,7 +1765,7 @@ static int kfs_rmdir(struct inode *dir, struct dentry *dentry)
 		inode_set_ctime_current(inode);
 		inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
 		kfs_add_orphan(sbi, inode);
-		set_bit(KFS_FI_NEED_CP, &KFS_I(dir)->state_flags);
+		kfs_mark_inode_need_cp(sbi, dir);
 		kfs_mark_inode_dirty_meta(inode);
 		kfs_mark_inode_dirty_meta(dir);
 	}
@@ -1787,19 +1784,21 @@ static int kfs_mknod(struct mnt_idmap *idmap, struct inode *dir,
 	if (kfs_is_shutdown(sbi))
 		return -EIO;
 
+	down_read(&sbi->cp_rwsem);
 	inode = kfs_new_inode(idmap, dir, mode);
-	if (IS_ERR(inode))
+	if (IS_ERR(inode)) {
+		up_read(&sbi->cp_rwsem);
 		return PTR_ERR(inode);
+	}
 
 	init_special_inode(inode, mode, rdev);
 	KFS_I(inode)->i_parent_ino = dir->i_ino;
 
-	down_read(&sbi->cp_rwsem);
 	err = kfs_dir_add_entry(dir, &dentry->d_name, inode->i_ino,
 				kfs_mode_to_ftype(mode));
 	if (!err) {
 		inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
-		set_bit(KFS_FI_NEED_CP, &KFS_I(dir)->state_flags);
+		kfs_mark_inode_need_cp(sbi, dir);
 		kfs_mark_inode_dirty_meta(dir);
 		kfs_mark_inode_dirty_meta(inode);
 	}
@@ -1896,20 +1895,39 @@ out_unlock:
 	up_read(&sbi->cp_rwsem);
 
 	if (!err) {
-		/*
-		 * Persist new_inode first so old_dir and KFS_TX_RENAME_EXCHANGE
-		 * never reference an unpersisted NID if power fails before CP.
-		 */
-		err = kfs_rfr_commit_inode(sbi, new_inode, false);
-		if (!err) {
-			kfs_fill_tx_dentry_rec(rec, KFS_TX_RENAME_EXCHANGE,
-					       old_dir, &old_dentry->d_name,
-					       new_dir, &new_dentry->d_name,
-					       old_inode->i_ino, new_inode->i_ino,
-					       old_ftype);
-			err = kfs_rfr_commit_dentry(sbi, rec, old_dir,
-						    old_dir != new_dir ? new_dir : NULL,
-						    old_inode);
+		if (S_ISREG(old_inode->i_mode))
+			err = filemap_write_and_wait(old_inode->i_mapping);
+		if (!err && S_ISREG(new_inode->i_mode))
+			err = filemap_write_and_wait(new_inode->i_mapping);
+	}
+
+	if (!err) {
+		if (kfs_inode_needs_cp(sbi, old_dir) ||
+		    (old_dir != new_dir && kfs_inode_needs_cp(sbi, new_dir)) ||
+		    kfs_inode_needs_cp(sbi, old_inode) ||
+		    kfs_inode_needs_cp(sbi, new_inode)) {
+			err = kfs_write_checkpoint(sbi, false);
+		} else {
+			/*
+			 * Persist new_inode first so old_dir and
+			 * KFS_TX_RENAME_EXCHANGE never reference an
+			 * unpersisted NID if power fails before CP.
+			 */
+			err = kfs_rfr_commit_inode(sbi, new_inode, false);
+			if (!err) {
+				kfs_fill_tx_dentry_rec(rec,
+						       KFS_TX_RENAME_EXCHANGE,
+						       old_dir,
+						       &old_dentry->d_name,
+						       new_dir,
+						       &new_dentry->d_name,
+						       old_inode->i_ino,
+						       new_inode->i_ino,
+						       old_ftype);
+				err = kfs_rfr_commit_dentry(sbi, rec, old_dir,
+					old_dir != new_dir ? new_dir : NULL,
+					old_inode);
+			}
 		}
 	}
 
@@ -2023,13 +2041,17 @@ static int kfs_rename(struct mnt_idmap *idmap,
 out_unlock:
 	up_read(&sbi->cp_rwsem);
 
+	if (!err && S_ISREG(old_inode->i_mode))
+		err = filemap_write_and_wait(old_inode->i_mapping);
+
 	if (!err) {
 		/*
-		 * Overwriting a multi-hardlink victim requires persisting its
-		 * exact decremented nlink atomically with both dirs so RFR
-		 * replay can never double-decrement a surviving hardlink.
+		 * Overwriting a multi-hardlink victim (or an uncheckpointed
+		 * victim) requires a full checkpoint so link counts and
+		 * directory entries stay consistent across power loss.
 		 */
-		if (victim_has_links) {
+		if (victim_has_links ||
+		    (new_inode && kfs_inode_needs_cp(sbi, new_inode))) {
 			err = kfs_write_checkpoint(sbi, false);
 		} else {
 			kfs_fill_tx_dentry_rec(rec, KFS_TX_RENAME,

@@ -314,6 +314,7 @@ struct kfs_inode_info {
 
 	unsigned long		state_flags;	/* enum kfs_inode_state_flag */
 	u64			cp_epoch;
+	u64			cp_need_ver;
 	u64			last_tx_id;
 
 	/* Write-temperature telemetry for HOT/WARM/COLD head routing. */
@@ -385,6 +386,36 @@ static inline bool kfs_is_shutdown(const struct kfs_sb_info *sbi)
 static inline bool kfs_inode_has_data_csum(const struct kfs_inode_info *ki)
 {
 	return (ki->i_flags & KFS_INODE_DATA_CSUM) != 0;
+}
+
+static inline void kfs_mark_inode_need_cp(struct kfs_sb_info *sbi,
+					  struct inode *inode)
+{
+	struct kfs_inode_info *ki = KFS_I(inode);
+
+	WRITE_ONCE(ki->cp_need_ver, READ_ONCE(sbi->cp_ver));
+	set_bit(KFS_FI_NEED_CP, &ki->state_flags);
+}
+
+static inline bool kfs_inode_needs_cp(const struct kfs_sb_info *sbi,
+				      struct inode *inode)
+{
+	struct kfs_inode_info *ki = KFS_I(inode);
+	u64 cur_cp = READ_ONCE(sbi->cp_ver);
+
+	if (test_bit(KFS_FI_NEW_INODE, &ki->state_flags)) {
+		if (READ_ONCE(ki->cp_need_ver) < cur_cp)
+			clear_bit(KFS_FI_NEW_INODE, &ki->state_flags);
+		else
+			return true;
+	}
+	if (test_bit(KFS_FI_NEED_CP, &ki->state_flags)) {
+		if (READ_ONCE(ki->cp_need_ver) < cur_cp)
+			clear_bit(KFS_FI_NEED_CP, &ki->state_flags);
+		else
+			return true;
+	}
+	return false;
 }
 
 /*
@@ -526,6 +557,8 @@ void kfs_node_folio_put(struct folio *folio, bool dirty);
 int kfs_ext_lookup(struct inode *inode, u64 logical_blk,
 		   struct kfs_ext_map *map);
 int kfs_ext_insert(struct inode *inode, const struct kfs_ext_map *map);
+int kfs_ext_insert_csum(struct inode *inode, struct kfs_ext_map *map,
+			bool has_csum, u32 csum);
 int kfs_ext_truncate(struct inode *inode, u64 from_blk);
 int kfs_ext_convert_unwritten(struct inode *inode, u64 logical_blk, u32 len);
 int kfs_ext_relocate_block(struct inode *inode, u64 logical_blk,

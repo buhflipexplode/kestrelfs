@@ -110,6 +110,8 @@ static int kfs_rfr_collect_aux(struct kfs_sb_info *sbi, const u64 *inos,
 
 			if (kfs_nit_lookup(sbi, nid, &ne) != 0)
 				continue;
+			if (ne.prefree || (ne.flags & KFS_NIT_FLAG_PREFREE))
+				continue;
 			if (!kfs_ino_in_set(ne.ino, inos, nr_inos))
 				continue;
 
@@ -248,6 +250,17 @@ out_unlock:
 	return err;
 }
 
+static void kfs_rfr_redirty_aux(struct kfs_rfr_aux_item *items, u32 cnt)
+{
+	u32 i;
+
+	for (i = 0; i < cnt; i++) {
+		folio_lock(items[i].folio);
+		folio_mark_dirty(items[i].folio);
+		folio_unlock(items[i].folio);
+	}
+}
+
 /*
  * Commit an inode's dirty metadata via a tx_id-isolated RFR chain ending in a
  * PREFLUSH | FUA TX_COMMIT inode block. Caller has already flushed file data
@@ -259,7 +272,7 @@ int kfs_rfr_commit_inode(struct kfs_sb_info *sbi, struct inode *inode,
 	struct kfs_inode_info *ki = KFS_I(inode);
 	struct kfs_rfr_aux_item *aux = NULL;
 	u64 inos[1] = { inode->i_ino };
-	u32 nr_aux = 0, tx_total, i;
+	u32 nr_aux = 0, written_aux = 0, tx_total, i;
 	u64 tx_id;
 	int err;
 
@@ -273,8 +286,7 @@ int kfs_rfr_commit_inode(struct kfs_sb_info *sbi, struct inode *inode,
 	 * a full checkpoint so parent directory entries become durable with
 	 * the inode, preventing unreachable live inodes after power loss.
 	 */
-	if (test_bit(KFS_FI_NEED_CP, &ki->state_flags) ||
-	    test_bit(KFS_FI_NEW_INODE, &ki->state_flags)) {
+	if (kfs_inode_needs_cp(sbi, inode)) {
 		err = kfs_write_checkpoint(sbi, false);
 		if (!err) {
 			clear_bit(KFS_FI_NEED_CP, &ki->state_flags);
@@ -287,12 +299,31 @@ int kfs_rfr_commit_inode(struct kfs_sb_info *sbi, struct inode *inode,
 
 	if (kfs_is_shutdown(sbi)) {
 		err = -EIO;
-		goto out_unlock;
+		goto out_cp_unlock;
+	}
+
+	/*
+	 * Hold ki->ext_rwsem (Rank 7, strictly inner to Rank 6 cp_rwsem) across
+	 * aux collection, aux writeout, and TX_COMMIT so concurrent writeback
+	 * ioends or concurrent RFR commits cannot insert new KFS_BLK_CSUM /
+	 * KFS_BLK_EXT_NODE references between collect and inode serialization.
+	 */
+	down_write(&ki->ext_rwsem);
+
+	if (kfs_inode_needs_cp(sbi, inode)) {
+		up_write(&ki->ext_rwsem);
+		up_read(&sbi->cp_rwsem);
+		err = kfs_write_checkpoint(sbi, false);
+		if (!err) {
+			clear_bit(KFS_FI_NEED_CP, &ki->state_flags);
+			clear_bit(KFS_FI_NEW_INODE, &ki->state_flags);
+		}
+		return err;
 	}
 
 	err = kfs_rfr_collect_aux(sbi, inos, 1, &aux, &nr_aux);
 	if (err)
-		goto out_unlock;
+		goto out_ext_unlock;
 
 	/* Pure fdatasync with clean metadata needs only a data cache flush. */
 	if (datasync && nr_aux == 0 &&
@@ -308,20 +339,25 @@ int kfs_rfr_commit_inode(struct kfs_sb_info *sbi, struct inode *inode,
 
 	for (i = 0; i < nr_aux; i++) {
 		err = kfs_rfr_write_aux(sbi, &aux[i], tx_id, i, tx_total);
-		if (err)
+		if (err) {
+			kfs_rfr_redirty_aux(aux, written_aux);
 			goto out_free;
+		}
+		written_aux++;
 	}
 
 	err = kfs_sync_inode_meta(inode, tx_id, nr_aux, tx_total, true,
 				  REQ_OP_WRITE | REQ_PREFLUSH | REQ_FUA);
-	if (!err) {
+	if (err)
+		kfs_rfr_redirty_aux(aux, written_aux);
+	else
 		ki->last_tx_id = tx_id;
-		clear_bit(KFS_FI_NEW_INODE, &ki->state_flags);
-	}
 
 out_free:
 	kfs_rfr_free_aux(aux, nr_aux);
-out_unlock:
+out_ext_unlock:
+	up_write(&ki->ext_rwsem);
+out_cp_unlock:
 	up_read(&sbi->cp_rwsem);
 	return err;
 }
@@ -340,8 +376,8 @@ int kfs_rfr_commit_dentry(struct kfs_sb_info *sbi,
 	struct kfs_tx_dentry_rec *tx_blk = NULL;
 	struct inode *inodes[3];
 	u64 inos[3];
-	unsigned int nr_inodes = 0, i;
-	u32 nr_aux = 0, tx_seq = 0, tx_total;
+	unsigned int nr_inodes = 0, i, j;
+	u32 nr_aux = 0, written_aux = 0, tx_seq = 0, tx_total;
 	u64 tx_id, blkaddr, next_blkaddr, owner_ino;
 	int err;
 
@@ -350,18 +386,47 @@ int kfs_rfr_commit_dentry(struct kfs_sb_info *sbi,
 	if (sb_rdonly(sbi->sb))
 		return 0;
 
-	if (dir1) {
-		inodes[nr_inodes] = dir1;
-		inos[nr_inodes++] = dir1->i_ino;
+	if (dir1)
+		inodes[nr_inodes++] = dir1;
+	if (dir2 && dir2 != dir1)
+		inodes[nr_inodes++] = dir2;
+	if (target && target != dir1 && target != dir2)
+		inodes[nr_inodes++] = target;
+
+	/*
+	 * Any newly created inode or directory with uncheckpointed namespace
+	 * mutations (e.g. mkdir + rename before checkpoint) must fall back to
+	 * a full checkpoint so parent-child reachability stays exact after
+	 * sudden power loss.
+	 */
+	for (i = 0; i < nr_inodes; i++) {
+		if (kfs_inode_needs_cp(sbi, inodes[i])) {
+			err = kfs_write_checkpoint(sbi, false);
+			if (!err) {
+				for (j = 0; j < nr_inodes; j++) {
+					clear_bit(KFS_FI_NEED_CP,
+						  &KFS_I(inodes[j])->state_flags);
+					clear_bit(KFS_FI_NEW_INODE,
+						  &KFS_I(inodes[j])->state_flags);
+				}
+			}
+			return err;
+		}
 	}
-	if (dir2 && dir2 != dir1) {
-		inodes[nr_inodes] = dir2;
-		inos[nr_inodes++] = dir2->i_ino;
+
+	/* Sort participating inodes by ascending i_ino for ext_rwsem order. */
+	for (i = 1; i < nr_inodes; i++) {
+		struct inode *key = inodes[i];
+		unsigned int k = i;
+
+		while (k > 0 && inodes[k - 1]->i_ino > key->i_ino) {
+			inodes[k] = inodes[k - 1];
+			k--;
+		}
+		inodes[k] = key;
 	}
-	if (target && target != dir1 && target != dir2) {
-		inodes[nr_inodes] = target;
-		inos[nr_inodes++] = target->i_ino;
-	}
+	for (i = 0; i < nr_inodes; i++)
+		inos[i] = inodes[i]->i_ino;
 
 	tx_blk = kmalloc(KFS_BLOCK_SIZE, GFP_NOFS);
 	if (!tx_blk)
@@ -371,13 +436,35 @@ int kfs_rfr_commit_dentry(struct kfs_sb_info *sbi,
 
 	if (kfs_is_shutdown(sbi)) {
 		err = -EIO;
-		goto out_unlock;
+		goto out_cp_unlock;
+	}
+
+	for (i = 0; i < nr_inodes; i++)
+		down_write_nested(&KFS_I(inodes[i])->ext_rwsem, i);
+
+	for (i = 0; i < nr_inodes; i++) {
+		if (kfs_inode_needs_cp(sbi, inodes[i])) {
+			for (j = nr_inodes; j > 0; j--)
+				up_write(&KFS_I(inodes[j - 1])->ext_rwsem);
+			up_read(&sbi->cp_rwsem);
+			kfree(tx_blk);
+			err = kfs_write_checkpoint(sbi, false);
+			if (!err) {
+				for (j = 0; j < nr_inodes; j++) {
+					clear_bit(KFS_FI_NEED_CP,
+						  &KFS_I(inodes[j])->state_flags);
+					clear_bit(KFS_FI_NEW_INODE,
+						  &KFS_I(inodes[j])->state_flags);
+				}
+			}
+			return err;
+		}
 	}
 
 	if (nr_inodes > 0) {
 		err = kfs_rfr_collect_aux(sbi, inos, nr_inodes, &aux, &nr_aux);
 		if (err)
-			goto out_unlock;
+			goto out_ext_unlock;
 	}
 
 	tx_id = (u64)atomic64_inc_return(&sbi->next_tx_id);
@@ -386,22 +473,29 @@ int kfs_rfr_commit_dentry(struct kfs_sb_info *sbi,
 	for (i = 0; i < nr_aux; i++) {
 		err = kfs_rfr_write_aux(sbi, &aux[i], tx_id, tx_seq++,
 					tx_total);
-		if (err)
+		if (err) {
+			kfs_rfr_redirty_aux(aux, written_aux);
 			goto out_free;
+		}
+		written_aux++;
 	}
 
 	for (i = 0; i < nr_inodes; i++) {
 		err = kfs_sync_inode_meta(inodes[i], tx_id, tx_seq++, tx_total,
 					  false, REQ_OP_WRITE | REQ_SYNC);
-		if (err)
+		if (err) {
+			kfs_rfr_redirty_aux(aux, written_aux);
 			goto out_free;
+		}
 	}
 
 	owner_ino = dir1 ? dir1->i_ino : le64_to_cpu(rec->old_dir_ino);
 	err = kfs_alloc_node_block(sbi, KFS_INVALID_NID, owner_ino,
 				   CURSEG_HOT_NODE, &blkaddr, &next_blkaddr);
-	if (err)
+	if (err) {
+		kfs_rfr_redirty_aux(aux, written_aux);
 		goto out_free;
+	}
 
 	memcpy(tx_blk, rec, sizeof(*tx_blk));
 	memset(&tx_blk->hdr, 0, sizeof(tx_blk->hdr));
@@ -427,14 +521,19 @@ int kfs_rfr_commit_dentry(struct kfs_sb_info *sbi,
 	 */
 	kfs_invalidate_block(sbi, blkaddr);
 
-	if (!err) {
+	if (err) {
+		kfs_rfr_redirty_aux(aux, written_aux);
+	} else {
 		for (i = 0; i < nr_inodes; i++)
 			KFS_I(inodes[i])->last_tx_id = tx_id;
 	}
 
 out_free:
 	kfs_rfr_free_aux(aux, nr_aux);
-out_unlock:
+out_ext_unlock:
+	for (i = nr_inodes; i > 0; i--)
+		up_write(&KFS_I(inodes[i - 1])->ext_rwsem);
+out_cp_unlock:
 	up_read(&sbi->cp_rwsem);
 	kfree(tx_blk);
 	return err;
@@ -567,13 +666,22 @@ static int kfs_rfr_claim_block(struct kfs_sb_info *sbi, u64 blkaddr,
 
 	down_write(&sbi->sit_rwsem);
 	se = &sbi->sit_entries[segno];
-	if (se->state == KFS_SEG_FREE) {
+	if (se->state == KFS_SEG_FREE || se->state == KFS_SEG_PREFREE) {
 		spin_lock(&sbi->free_seg_lock);
 		if (test_and_clear_bit(segno, sbi->free_info.free_segmap))
 			sbi->free_info.free_segments--;
+		if (test_and_clear_bit(segno, sbi->free_info.prefree_segmap)) {
+			if (sbi->free_info.prefree_segments > 0)
+				sbi->free_info.prefree_segments--;
+			sbi->free_info.prefree_cp_ver[segno] = 0;
+		}
 		spin_unlock(&sbi->free_seg_lock);
 		se->state = KFS_SEG_SEALED;
 		se->seg_type = seg_type_hint;
+		se->valid_blocks = 0;
+		se->ssa_csum = 0;
+		se->seal_cp_ver = 0;
+		memset(se->valid_bitmap, 0, KFS_SIT_BITMAP_BYTES);
 		fresh_sealed = true;
 		__set_bit(segno, sbi->dirty_sit_segmap);
 	}
@@ -612,15 +720,22 @@ static int kfs_rfr_claim_block(struct kfs_sb_info *sbi, u64 blkaddr,
 /*
  * Advance a node curseg cursor to blkaddr, sealing the outgoing segment (after
  * its SSA entries have been populated) before switching into a new segment.
+ * When @sealed_seg_out is non-NULL, the outgoing segment is kept KFS_SEG_SEALED
+ * until all committed transactions finish replaying so out-of-order tx_ids
+ * can still patch its Region 4 SSA cleanly.
  */
 static int kfs_rfr_advance_node_head(struct kfs_sb_info *sbi,
-				     enum kfs_curseg_type head, u64 blkaddr)
+				     enum kfs_curseg_type head, u64 blkaddr,
+				     u64 *sealed_seg_out)
 {
 	struct kfs_curseg *cs = &sbi->cursegs[head];
 	u64 segno = kfs_blkaddr_to_seg(sbi, blkaddr);
 	u16 off = kfs_blkaddr_to_off(sbi, blkaddr);
 	u64 old_segno;
 	int err = 0;
+
+	if (sealed_seg_out)
+		*sealed_seg_out = U64_MAX;
 
 	mutex_lock(&cs->alloc_mutex);
 	old_segno = cs->segno;
@@ -657,7 +772,7 @@ static int kfs_rfr_advance_node_head(struct kfs_sb_info *sbi,
 
 			old_se->ssa_csum = ssa_csum;
 			old_se->seal_cp_ver = sbi->cp_ver;
-			if (old_se->valid_blocks == 0) {
+			if (!sealed_seg_out && old_se->valid_blocks == 0) {
 				old_se->state = KFS_SEG_PREFREE;
 				spin_lock(&sbi->free_seg_lock);
 				if (!test_and_set_bit(old_segno,
@@ -668,6 +783,8 @@ static int kfs_rfr_advance_node_head(struct kfs_sb_info *sbi,
 				spin_unlock(&sbi->free_seg_lock);
 			} else {
 				old_se->state = KFS_SEG_SEALED;
+				if (sealed_seg_out)
+					*sealed_seg_out = old_segno;
 			}
 			__set_bit(old_segno, sbi->dirty_sit_segmap);
 		}
@@ -675,10 +792,20 @@ static int kfs_rfr_advance_node_head(struct kfs_sb_info *sbi,
 		spin_lock(&sbi->free_seg_lock);
 		if (test_and_clear_bit(segno, sbi->free_info.free_segmap))
 			sbi->free_info.free_segments--;
+		if (test_and_clear_bit(segno, sbi->free_info.prefree_segmap)) {
+			if (sbi->free_info.prefree_segments > 0)
+				sbi->free_info.prefree_segments--;
+			sbi->free_info.prefree_cp_ver[segno] = 0;
+		}
 		spin_unlock(&sbi->free_seg_lock);
 
 		sbi->sit_entries[segno].state = KFS_SEG_ACTIVE;
 		sbi->sit_entries[segno].seg_type = head;
+		sbi->sit_entries[segno].valid_blocks = 0;
+		sbi->sit_entries[segno].ssa_csum = 0;
+		sbi->sit_entries[segno].seal_cp_ver = 0;
+		memset(sbi->sit_entries[segno].valid_bitmap, 0,
+		       KFS_SIT_BITMAP_BYTES);
 		__set_bit(segno, sbi->dirty_sit_segmap);
 		up_write(&sbi->sit_rwsem);
 		return 0;
@@ -688,6 +815,27 @@ static int kfs_rfr_advance_node_head(struct kfs_sb_info *sbi,
 		cs->next_blkoff = off + 1;
 	mutex_unlock(&cs->alloc_mutex);
 	return 0;
+}
+
+static void kfs_rfr_finalize_sealed_seg(struct kfs_sb_info *sbi, u64 segno)
+{
+	struct kfs_seg_entry *se;
+
+	if (segno >= sbi->segment_count_main)
+		return;
+
+	down_write(&sbi->sit_rwsem);
+	se = &sbi->sit_entries[segno];
+	if (se->state == KFS_SEG_SEALED && se->valid_blocks == 0) {
+		se->state = KFS_SEG_PREFREE;
+		spin_lock(&sbi->free_seg_lock);
+		if (!test_and_set_bit(segno, sbi->free_info.prefree_segmap))
+			sbi->free_info.prefree_segments++;
+		sbi->free_info.prefree_cp_ver[segno] = sbi->cp_ver;
+		spin_unlock(&sbi->free_seg_lock);
+		__set_bit(segno, sbi->dirty_sit_segmap);
+	}
+	up_write(&sbi->sit_rwsem);
 }
 
 static int kfs_rfr_claim_extent_array(struct kfs_sb_info *sbi, u64 ino,
@@ -1056,21 +1204,20 @@ static int kfs_rfr_replay_node_blk(struct kfs_sb_info *sbi,
 	if (nid < KFS_ROOT_INO || nid >= sbi->max_nid)
 		return 0;
 
-	/*
-	 * Advance curseg before claiming so if this block crossed into a new
-	 * segment, the outgoing segment seals with all earlier replayed SSA
-	 * entries intact and the new segment is active for this entry.
-	 */
-	err = kfs_rfr_advance_node_head(sbi, rb->head, rb->blkaddr);
-	if (err)
-		return err;
-
 	if (kfs_nit_lookup(sbi, nid, &old_ne) == 0) {
+		bool was_prefree = old_ne.prefree ||
+				   (old_ne.flags & KFS_NIT_FLAG_PREFREE) != 0;
+
 		old_blk = old_ne.blk_addr;
-		gen = old_ne.gen;
+		/*
+		 * A NID recorded as PREFREE in the loaded CP was recycled in
+		 * memory after that CP committed, bumping its 16-bit gen by 1.
+		 */
+		gen = was_prefree ? ((old_ne.gen + 1U) & KFS_NID_GEN_MASK) :
+				    old_ne.gen;
 		if (ino == 0)
-			ino = old_ne.ino ? old_ne.ino : nid;
-		is_new = (old_blk == KFS_NULL_BLKADDR);
+			ino = (!was_prefree && old_ne.ino) ? old_ne.ino : nid;
+		is_new = (old_blk == KFS_NULL_BLKADDR) || was_prefree;
 	} else {
 		is_new = true;
 		if (ino == 0)
@@ -1109,7 +1256,8 @@ static int kfs_rfr_replay_node_blk(struct kfs_sb_info *sbi,
 		if (rb->blk_type == KFS_BLK_INODE)
 			atomic64_inc(&sbi->valid_inode_count);
 		if (nid >= sbi->next_free_nid)
-			sbi->next_free_nid = nid + 1;
+			sbi->next_free_nid = (nid + 1 < sbi->max_nid) ?
+					     (nid + 1) : KFS_FIRST_FREE_NID;
 	}
 
 	/* Drop any cached folio for nid so subsequent reads fetch replayed data. */
@@ -1231,6 +1379,7 @@ int kfs_recover_rfr(struct kfs_sb_info *sbi)
 	struct kfs_rfr_tx **valid_txs = NULL;
 	struct kfs_rfr_orphan_node *on, *on_tmp;
 	struct kfs_rfr_head_end hot_end = {}, warm_end = {};
+	u64 sealed_hot_seg = U64_MAX, sealed_warm_seg = U64_MAX;
 	u32 valid_cnt = 0, i;
 	int err;
 
@@ -1291,8 +1440,29 @@ int kfs_recover_rfr(struct kfs_sb_info *sbi)
 		}
 	}
 
+	/*
+	 * Advance node curseg cursors to the physical log tail ONCE before
+	 * replaying transactions so out-of-order tx_ids across a segment roll
+	 * never bounce a curseg cursor backwards; blocks in the outgoing
+	 * segment patch its sealed Region 4 SSA via kfs_rfr_claim_block().
+	 */
+	if (hot_end.valid) {
+		err = kfs_rfr_advance_node_head(sbi, CURSEG_HOT_NODE,
+						hot_end.last_blkaddr,
+						&sealed_hot_seg);
+		if (err)
+			goto out_cleanup;
+	}
+	if (warm_end.valid) {
+		err = kfs_rfr_advance_node_head(sbi, CURSEG_WARM_NODE,
+						warm_end.last_blkaddr,
+						&sealed_warm_seg);
+		if (err)
+			goto out_cleanup;
+	}
+
 	if (valid_cnt == 0)
-		goto out_advance_tails;
+		goto out_finalize_segs;
 
 	valid_txs = kmalloc_array(valid_cnt, sizeof(*valid_txs), GFP_KERNEL);
 	if (!valid_txs) {
@@ -1321,18 +1491,10 @@ int kfs_recover_rfr(struct kfs_sb_info *sbi)
 			if (rb->blk_type == KFS_BLK_TX_DENTRY) {
 				const struct kfs_tx_dentry_rec *rec = rb->data;
 
-				err = kfs_rfr_advance_node_head(sbi, rb->head,
-								rb->blkaddr);
-				if (err)
-					goto out_cleanup;
 				err = kfs_replay_dentry_rec(sbi, rec);
 				if (err)
 					goto out_cleanup;
 			} else if (rb->blk_type == KFS_BLK_DIR) {
-				err = kfs_rfr_advance_node_head(sbi, rb->head,
-								rb->blkaddr);
-				if (err)
-					goto out_cleanup;
 				err = kfs_rfr_claim_block(sbi, rb->blkaddr,
 							  rb->owner_nid, 0,
 							  KFS_SSA_TYPE_DIR,
@@ -1371,23 +1533,9 @@ int kfs_recover_rfr(struct kfs_sb_info *sbi)
 	pr_info("kestrel (%s): RFR replayed %u committed transactions (last tx_id=%lld)\n",
 		sbi->sb->s_id, valid_cnt, atomic64_read(&sbi->next_tx_id));
 
-out_advance_tails:
-	/*
-	 * Advance node curseg cursors past any walked uncommitted tail blocks
-	 * so subsequent writes append cleanly without overwriting walked slots.
-	 */
-	if (hot_end.valid) {
-		err = kfs_rfr_advance_node_head(sbi, CURSEG_HOT_NODE,
-						hot_end.last_blkaddr);
-		if (err)
-			goto out_cleanup;
-	}
-	if (warm_end.valid) {
-		err = kfs_rfr_advance_node_head(sbi, CURSEG_WARM_NODE,
-						warm_end.last_blkaddr);
-		if (err)
-			goto out_cleanup;
-	}
+out_finalize_segs:
+	kfs_rfr_finalize_sealed_seg(sbi, sealed_hot_seg);
+	kfs_rfr_finalize_sealed_seg(sbi, sealed_warm_seg);
 
 	err = 0;
 

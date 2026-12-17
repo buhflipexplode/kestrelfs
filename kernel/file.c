@@ -185,22 +185,9 @@ int kfs_promote_inline_data(struct inode *inode)
 	map.physical_blk = phys;
 	map.len = 1;
 
-	/* Step 2: compute and store CRC32C when DATA_CSUM is enabled. */
-	if (kfs_inode_has_data_csum(ki)) {
-		u32 crc = kfs_data_csum(sbi->csum_seed, buf);
-
-		ret = kfs_csum_store_block(inode, 0, crc,
-					   &map.csum_nid_gen, &map.csum_off);
-		if (ret) {
-			kfs_invalidate_block(sbi, phys);
-			goto out_cp_unlock;
-		}
-		map.flags |= KFS_EXT_CSUM_VALID;
-	}
-
 	/*
-	 * Step 3: clear inline front payload (keeping tail inline xattrs
-	 * untouched) and insert the new extent.
+	 * Step 2: clear inline front payload (keeping tail inline xattrs
+	 * untouched) and atomically store CRC32C + insert the new extent.
 	 */
 	node_folio = kfs_node_folio_get(sbi, inode->i_ino, KFS_BLK_INODE);
 	if (IS_ERR(node_folio)) {
@@ -217,7 +204,9 @@ int kfs_promote_inline_data(struct inode *inode)
 	ki->i_ext_depth = 0;
 	ki->i_ext_count = 0;
 
-	ret = kfs_ext_insert(inode, &map);
+	ret = kfs_ext_insert_csum(inode, &map, kfs_inode_has_data_csum(ki),
+				  kfs_inode_has_data_csum(ki) ?
+				  kfs_data_csum(sbi->csum_seed, buf) : 0);
 	if (ret) {
 		/* Restore inline payload cleanly so no user bytes are lost on error. */
 		node_folio = kfs_node_folio_get(sbi, inode->i_ino,
@@ -833,18 +822,8 @@ static void kfs_ioend_worker(struct work_struct *work)
 			map.physical_blk = w->start_pblk + i;
 			map.len = 1;
 
-			if (w->has_csum) {
-				err = kfs_csum_store_block(inode,
-							   map.logical_blk,
-							   w->csums[i],
-							   &map.csum_nid_gen,
-							   &map.csum_off);
-				if (err)
-					break;
-				map.flags |= KFS_EXT_CSUM_VALID;
-			}
-
-			err = kfs_ext_insert(inode, &map);
+			err = kfs_ext_insert_csum(inode, &map, w->has_csum,
+						  w->has_csum ? w->csums[i] : 0);
 			if (err)
 				break;
 		}
@@ -1228,17 +1207,9 @@ static void kfs_dio_submit_io(const struct iomap_iter *iter, struct bio *bio,
 				map.physical_blk = start_pblk + i;
 				map.len = 1;
 
-				if (csums) {
-					err = kfs_csum_store_block(inode,
-							map.logical_blk,
-							csums[i],
-							&map.csum_nid_gen,
-							&map.csum_off);
-					if (err)
-						break;
-					map.flags |= KFS_EXT_CSUM_VALID;
-				}
-				err = kfs_ext_insert(inode, &map);
+				err = kfs_ext_insert_csum(inode, &map,
+							  csums != NULL,
+							  csums ? csums[i] : 0);
 				if (err)
 					break;
 			}

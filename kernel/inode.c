@@ -92,6 +92,7 @@ struct inode *kfs_alloc_inode(struct super_block *sb)
 
 	ki->state_flags = 0;
 	ki->cp_epoch = 0;
+	ki->cp_need_ver = 0;
 	ki->last_tx_id = 0;
 
 	ki->last_write_jiffies = 0;
@@ -559,6 +560,7 @@ struct inode *kfs_new_inode(struct mnt_idmap *idmap, struct inode *dir,
 		goto err_free_nid;
 	}
 
+	WRITE_ONCE(ki->cp_need_ver, READ_ONCE(sbi->cp_ver));
 	set_bit(KFS_FI_NEW_INODE, &ki->state_flags);
 	atomic64_inc(&sbi->valid_inode_count);
 	kfs_mark_inode_dirty_meta(inode);
@@ -672,7 +674,6 @@ int kfs_sync_inode_meta(struct inode *inode, u64 tx_id, u32 tx_seq,
 	folio_put(folio);
 
 	clear_bit(KFS_FI_DIRTY_META, &ki->state_flags);
-	clear_bit(KFS_FI_NEW_INODE, &ki->state_flags);
 	clear_bit(KFS_FI_INLINE_DIRTY, &ki->state_flags);
 	if (tx_id != 0)
 		ki->last_tx_id = tx_id;
@@ -701,7 +702,9 @@ int kfs_write_inode(struct inode *inode, struct writeback_control *wbc)
 		opf = REQ_SYNC;
 
 	down_read(&sbi->cp_rwsem);
+	down_read(&KFS_I(inode)->ext_rwsem);
 	ret = kfs_sync_inode_meta(inode, 0, 0, 0, false, opf);
+	up_read(&KFS_I(inode)->ext_rwsem);
 	up_read(&sbi->cp_rwsem);
 
 	return ret;

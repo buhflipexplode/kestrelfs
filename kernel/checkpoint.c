@@ -561,7 +561,19 @@ static int kfs_cp_flush_node_folios(struct kfs_sb_info *sbi, u64 new_cp_ver)
 				goto out_release;
 			}
 
-			ino = ne.ino ? ne.ino : nid;
+			/*
+			 * Skip stale folios for freed or prefree NIDs so a
+			 * checkpoint never resurrects a released metadata node.
+			 */
+			if (ne.prefree || (ne.flags & KFS_NIT_FLAG_PREFREE) ||
+			    ne.ino == 0) {
+				kunmap_local(hdr);
+				folio_clear_dirty_for_io(folio);
+				folio_unlock(folio);
+				continue;
+			}
+
+			ino = ne.ino;
 			old_blk = ne.blk_addr;
 			head = kfs_select_node_head(sbi, blk_type, false);
 

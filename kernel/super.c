@@ -1357,4 +1357,4 @@ module_exit(kfs_exit);
 MODULE_LICENSE("Dual BSD/GPL");
 MODULE_AUTHOR("buhflipexplode <buhflipexplode@proton.me>");
 MODULE_DESCRIPTION("KestrelFS flash-friendly log-structured filesystem");
-MODULE_VERSION("1.0.0");
+MODULE_VERSION("1.0.1");

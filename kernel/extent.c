@@ -173,6 +173,8 @@ static void kfs_free_owned_node(struct inode *inode, u64 nid)
 				   (loff_t)nid << KFS_BLOCK_SHIFT,
 				   ((loff_t)(nid + 1) << KFS_BLOCK_SHIFT) - 1);
 	kfs_nid_free(sbi, nid);
+	if (KFS_I(inode)->i_ext_depth > 0)
+		kfs_mark_inode_need_cp(sbi, inode);
 }
 
 /*
@@ -1367,7 +1369,8 @@ static bool kfs_ext_csum_nid_in_use(struct inode *inode, u64 csum_nid)
  * KFS_BLK_CSUM nodes once no remaining extent in @inode references them.
  */
 static int kfs_ext_punch_range_locked(struct inode *inode, u64 start_blk,
-				      u64 end_blk, bool free_csums)
+				      u64 end_blk, bool free_csums,
+				      u64 keep_csum_nid)
 {
 	struct kfs_sb_info *sbi = KFS_SB(inode->i_sb);
 	struct kfs_inode_info *ki = KFS_I(inode);
@@ -1558,6 +1561,7 @@ static int kfs_ext_punch_range_locked(struct inode *inode, u64 start_blk,
 		 * NIDs after CoW overwrites, hole punches, or partial truncates).
 		 */
 		if (free_csum_nid != KFS_INVALID_NID &&
+		    free_csum_nid != keep_csum_nid &&
 		    (free_csums ||
 		     !kfs_ext_csum_nid_in_use(inode, free_csum_nid)))
 			kfs_free_owned_node(inode, free_csum_nid);
@@ -1588,7 +1592,10 @@ int kfs_ext_insert(struct inode *inode, const struct kfs_ext_map *map)
 	down_write(&ki->ext_rwsem);
 
 	ret = kfs_ext_punch_range_locked(inode, map->logical_blk,
-					 map->logical_blk + map->len, false);
+					 map->logical_blk + map->len, false,
+					 (map->flags & KFS_EXT_CSUM_VALID) ?
+					 kfs_nid_gen_nid(map->csum_nid_gen) :
+					 KFS_INVALID_NID);
 	if (ret)
 		goto out_unlock;
 
@@ -1621,7 +1628,10 @@ int kfs_ext_punch_hole(struct inode *inode, u64 start_blk, u64 end_blk)
 		return 0;
 
 	down_write(&ki->ext_rwsem);
-	ret = kfs_ext_punch_range_locked(inode, start_blk, end_blk, false);
+	if (ki->i_ext_depth > 0)
+		kfs_mark_inode_need_cp(KFS_SB(inode->i_sb), inode);
+	ret = kfs_ext_punch_range_locked(inode, start_blk, end_blk, false,
+					 KFS_INVALID_NID);
 	if (!ret) {
 		kfs_bump_ext_seq(ki);
 		kfs_mark_inode_dirty_meta(inode);
@@ -1636,8 +1646,10 @@ int kfs_ext_truncate(struct inode *inode, u64 from_blk)
 	int ret;
 
 	down_write(&ki->ext_rwsem);
+	if (ki->i_ext_depth > 0)
+		kfs_mark_inode_need_cp(KFS_SB(inode->i_sb), inode);
 	ret = kfs_ext_punch_range_locked(inode, from_blk, U64_MAX,
-					 from_blk == 0);
+					 from_blk == 0, KFS_INVALID_NID);
 	if (!ret) {
 		kfs_bump_ext_seq(ki);
 		kfs_mark_inode_dirty_meta(inode);
@@ -2065,11 +2077,11 @@ int kfs_csum_lookup_block(struct inode *inode, const struct kfs_ext_map *map,
  * at the next sequential slot so kfs_ext_insert() coalesces up to 1008 blocks
  * into one extent.
  */
-int kfs_csum_store_block(struct inode *inode, u64 logical_blk, u32 csum,
-			 u64 *csum_nid_gen_out, u16 *csum_off_out)
+static int kfs_csum_store_block_locked(struct inode *inode, u64 logical_blk,
+				       u32 csum, u64 *csum_nid_gen_out,
+				       u16 *csum_off_out, bool *alloc_new_out)
 {
 	struct kfs_sb_info *sbi = KFS_SB(inode->i_sb);
-	struct kfs_inode_info *ki = KFS_I(inode);
 	struct kfs_ext_map prev_map, cur_map;
 	struct kfs_nit_cache_entry nit;
 	struct kfs_csum_block *cb;
@@ -2080,8 +2092,9 @@ int kfs_csum_store_block(struct inode *inode, u64 logical_blk, u32 csum,
 	bool reuse = false;
 	int ret;
 
+	lockdep_assert_held_write(&KFS_I(inode)->ext_rwsem);
+
 	if (logical_blk > 0) {
-		down_read(&ki->ext_rwsem);
 		if (kfs_ext_lookup_locked(inode, logical_blk - 1, &prev_map) == 0 &&
 		    kfs_ext_lookup_locked(inode, logical_blk, &cur_map) == 0 &&
 		    prev_map.physical_blk != KFS_NULL_BLKADDR &&
@@ -2114,6 +2127,7 @@ int kfs_csum_store_block(struct inode *inode, u64 logical_blk, u32 csum,
 
 			if (!conflict &&
 			    kfs_nit_lookup(sbi, cand_nid, &nit) == 0 &&
+			    !nit.prefree && !(nit.flags & KFS_NIT_FLAG_PREFREE) &&
 			    nit.ino == inode->i_ino &&
 			    (nit.gen & KFS_NID_GEN_MASK) == cand_gen) {
 				csum_nid = cand_nid;
@@ -2122,7 +2136,6 @@ int kfs_csum_store_block(struct inode *inode, u64 logical_blk, u32 csum,
 				reuse = true;
 			}
 		}
-		up_read(&ki->ext_rwsem);
 	}
 
 	if (!reuse) {
@@ -2153,5 +2166,86 @@ int kfs_csum_store_block(struct inode *inode, u64 logical_blk, u32 csum,
 
 	*csum_nid_gen_out = kfs_nid_gen_pack(csum_nid, csum_gen);
 	*csum_off_out = slot;
+	if (alloc_new_out)
+		*alloc_new_out = !reuse;
 	return 0;
+}
+
+int kfs_csum_store_block(struct inode *inode, u64 logical_blk, u32 csum,
+			 u64 *csum_nid_gen_out, u16 *csum_off_out)
+{
+	struct kfs_inode_info *ki = KFS_I(inode);
+	int ret;
+
+	down_write(&ki->ext_rwsem);
+	ret = kfs_csum_store_block_locked(inode, logical_blk, csum,
+					  csum_nid_gen_out, csum_off_out, NULL);
+	up_write(&ki->ext_rwsem);
+	return ret;
+}
+
+/*
+ * Atomically store a single block's CRC32C into KFS_BLK_CSUM (when @has_csum)
+ * and insert its 1-block extent under a single ki->ext_rwsem write lock,
+ * eliminating the reuse-vs-free race between concurrent writeback workers and
+ * truncates/overwrites.
+ */
+int kfs_ext_insert_csum(struct inode *inode, struct kfs_ext_map *map,
+			bool has_csum, u32 csum)
+{
+	struct kfs_inode_info *ki = KFS_I(inode);
+	struct kfs_extent ext;
+	u64 keep_csum_nid = KFS_INVALID_NID;
+	bool alloc_new = false;
+	int ret;
+
+	if (!map || map->len == 0)
+		return -EINVAL;
+	if (has_csum && map->len != 1)
+		return -EINVAL;
+
+	down_write(&ki->ext_rwsem);
+
+	if (has_csum) {
+		ret = kfs_csum_store_block_locked(inode, map->logical_blk, csum,
+						  &map->csum_nid_gen,
+						  &map->csum_off, &alloc_new);
+		if (ret)
+			goto out_unlock;
+		map->flags |= KFS_EXT_CSUM_VALID;
+		keep_csum_nid = kfs_nid_gen_nid(map->csum_nid_gen);
+	} else if (map->flags & KFS_EXT_CSUM_VALID) {
+		if ((u32)map->csum_off + map->len > KFS_CSUM_PER_BLOCK) {
+			ret = -EINVAL;
+			goto out_unlock;
+		}
+		keep_csum_nid = kfs_nid_gen_nid(map->csum_nid_gen);
+	}
+
+	ret = kfs_ext_punch_range_locked(inode, map->logical_blk,
+					 map->logical_blk + map->len, false,
+					 keep_csum_nid);
+	if (ret) {
+		if (alloc_new)
+			kfs_free_owned_node(inode, keep_csum_nid);
+		goto out_unlock;
+	}
+
+	if (map->physical_blk != KFS_NULL_BLKADDR) {
+		kfs_map_to_ext(map, &ext);
+		ret = kfs_ext_insert_nonoverlap(inode, &ext);
+		if (ret) {
+			if (alloc_new)
+				kfs_free_owned_node(inode, keep_csum_nid);
+			goto out_unlock;
+		}
+		kfs_add_inode_blocks(inode, map->len);
+	}
+
+	kfs_bump_ext_seq(ki);
+	kfs_mark_inode_dirty_meta(inode);
+
+out_unlock:
+	up_write(&ki->ext_rwsem);
+	return ret;
 }
